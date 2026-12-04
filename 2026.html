@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026년 고수온 지속·30℃ 도달 관측소 지도</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:'Apple SD Gothic Neo','Malgun Gothic',sans-serif;background:#0a1628;color:#e8f4f8;height:100vh;display:flex;flex-direction:column;overflow:hidden;}
+header{padding:0 18px;background:#0d1e36;border-bottom:2px solid #1e3a5f;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;min-height:48px;gap:10px;}
+.tab-bar{display:flex;}
+.tab-btn{padding:9px 24px;font-size:13px;font-weight:600;color:#6b8fa8;cursor:pointer;border:none;background:transparent;border-bottom:3px solid transparent;margin-bottom:-2px;font-family:inherit;}
+.tab-btn:hover{color:#b8d8e8;}
+.tab-btn.active{color:#f4a261;border-bottom-color:#f4a261;}
+.tab-btn[data-tab="30"].active{color:#ff6b6b;border-bottom-color:#e63946;}
+.tab-sub{font-size:10px;font-weight:400;color:#6b8fa8;margin-left:5px;}
+.meta{font-size:11px;color:#6b8fa8;text-align:right;white-space:nowrap;}
+.meta b{color:#f4a261;}
+#map{flex:1;}
+.box{position:absolute;z-index:1000;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:8px;padding:10px 13px;font-size:12px;color:#b8d8e8;backdrop-filter:blur(4px);}
+.basemap{top:58px;left:10px;border-radius:20px;padding:4px;display:flex;gap:4px;}
+.basemap button{appearance:none;border:none;cursor:pointer;font-size:11px;color:#b8d8e8;background:transparent;border-radius:16px;padding:6px 11px;font-family:inherit;}
+.basemap button.active{background:#2f6fed;color:#fff;font-weight:600;}
+.stat{top:106px;left:10px;line-height:1.7;}
+.stat .big{font-size:20px;font-weight:800;}
+.stat .lbl{color:#6b8fa8;font-size:11px;}
+.legend{top:58px;right:10px;}
+.legend h4{font-size:11px;color:#6b8fa8;margin-bottom:7px;}
+.legend-row{display:flex;align-items:center;gap:8px;}
+.dot{width:14px;height:14px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.6);}
+.list{bottom:22px;left:10px;width:300px;max-height:42vh;padding:0;display:flex;flex-direction:column;}
+.list-head{padding:9px 12px;border-bottom:1px solid #1e3a5f;font-weight:700;color:#e8f4f8;cursor:pointer;display:flex;justify-content:space-between;}
+.list-body{overflow-y:auto;padding:4px 6px 6px;}
+.list.collapsed .list-body{display:none;}
+.item{display:flex;justify-content:space-between;gap:8px;width:100%;padding:6px 7px;border:none;border-radius:5px;background:transparent;color:#b8d8e8;font-size:12px;cursor:pointer;text-align:left;font-family:inherit;}
+.item:hover{background:#17304f;}
+.item b{color:#fff;font-weight:600;}
+.item .d{white-space:nowrap;font-weight:700;}
+.marker-dot{border-radius:50%;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.6);cursor:pointer;transition:transform .15s;}
+.marker-dot:hover{transform:scale(1.35);}
+.custom-popup .leaflet-popup-content-wrapper{background:#0d1e36;border:1px solid #1e3a5f;border-radius:8px;color:#e8f4f8;box-shadow:0 4px 20px rgba(0,0,0,.5);}
+.custom-popup .leaflet-popup-tip{background:#1e3a5f;}
+.pp{min-width:200px;max-width:280px;}
+.pp-name{font-size:15px;font-weight:700;color:#fff;margin-bottom:4px;}
+.pp-tag{display:inline-block;font-size:11px;background:#1e3a5f;border-radius:4px;padding:2px 7px;margin-bottom:7px;color:#7ec8e3;}
+.pp-big{font-size:24px;font-weight:800;line-height:1;margin-bottom:6px;}
+.pp-big small{font-size:12px;font-weight:500;opacity:.8;}
+.pp-row{font-size:12px;color:#7ec8e3;display:flex;justify-content:space-between;gap:12px;margin-top:3px;}
+.pp-row span:last-child{color:#e8f4f8;text-align:right;}
+.pp-per{font-size:11.5px;color:#e8f4f8;margin-top:6px;line-height:1.5;border-top:1px solid #1e3a5f;padding-top:5px;}
+@media (max-width:600px){
+ header{flex-wrap:wrap;padding:6px 10px;}
+ .tab-bar{width:100%;} .tab-btn{flex:1;padding:6px 2px;font-size:11.5px;} .tab-sub{display:block;margin:0;}
+ .meta{width:100%;text-align:left;font-size:10px;}
+ .basemap{top:96px;} .stat{top:142px;} .legend{top:96px;}
+ .list{width:calc(100vw - 20px);max-height:30vh;}
+}
+</style>
+<script src="aquaculture_farms.js"></script>
+<style>
+@font-face{font-family:'KakaoBig';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Big-Sans/fonts/KakaoBigSans-Bold.ttf') format('truetype');font-weight:600 700;font-display:swap;}@font-face{font-family:'KakaoBig';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Big-Sans/fonts/KakaoBigSans-ExtraBold.ttf') format('truetype');font-weight:800 900;font-display:swap;}@font-face{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Bold.ttf') format('truetype');font-weight:600 900;font-display:swap;}@font-face{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Light.ttf') format('truetype');font-weight:100 300;font-display:swap;}@font-face{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Regular.ttf') format('truetype');font-weight:400 500;font-display:swap;}
+body,body *{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}
+.side-title,.stat .big{font-family:'KakaoBig','Malgun Gothic',sans-serif!important;}
+body{display:block;background:#1b1b1b;color:#fff;height:100vh;height:100dvh;}
+#map{position:fixed;inset:0;background:#1b1b1b;}
+#side{position:fixed;left:0;top:0;bottom:0;width:280px;z-index:1550;display:flex;flex-direction:column;gap:14px;padding:20px 12px 14px;background:#141414;border-right:1px solid #ffffff1a;transition:transform .2s,visibility .2s;}
+body.side-closed #side{transform:translateX(-100%);visibility:hidden;}
+.side-title{font-size:15px;font-weight:700;line-height:1.4;padding:0 10px;word-break:keep-all;}
+#side .tab-bar{flex-direction:column;gap:4px;width:100%;}
+#side .tab-btn{flex:none;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;margin:0;padding:11px 12px;font-size:13px;color:#9e9e9e;border:1px solid transparent;border-radius:10px;}
+#side .tab-btn.active,#side .tab-btn[data-tab="30"].active{color:#fff;background:#262626;border-color:#ffffff1a;}
+#side .tab-sub{display:inline;margin:0;font-size:11px;color:#9e9e9e;white-space:nowrap;}
+#side .box{position:static;background:transparent;border:0;border-radius:0;backdrop-filter:none;color:#fff;padding:0 10px;}
+.stat .lbl,.legend h4{color:#9e9e9e;}
+.dot,.marker-dot{border:none!important;box-shadow:none!important;}
+#side .list{flex:1;min-height:90px;max-height:none;width:auto;padding:0;border-top:1px solid #ffffff1a;}
+.list-head{border-color:#ffffff1a;color:#fff;padding:11px 10px;}
+.list.collapsed{flex:none!important;min-height:0!important;}
+.item{color:#d4d4d4;border-radius:8px;} .item:hover{background:#262626;}
+#side .meta{margin-top:auto;white-space:normal;text-align:left;width:auto;font-size:11px;line-height:1.6;color:#9e9e9e;border-top:1px solid #ffffff1a;padding:12px 10px 0;word-break:keep-all;}
+.meta b{color:#fff;}
+#side-btn{position:fixed;left:280px;top:50%;transform:translateY(-50%);z-index:1600;width:20px;height:64px;display:flex;align-items:center;justify-content:center;padding:0;background:#3a3a3a;border:1px solid #ffffff1a;border-left:0;border-radius:0 12px 12px 0;color:#d4d4d4;cursor:pointer;transition:left .2s;}
+#side-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;}
+body.side-closed #side-btn{left:0;} body.side-closed #side-btn svg{transform:rotate(180deg);}
+#side-dim{display:none;}
+.basemap{position:absolute;top:10px;left:10px;bottom:auto;background:#1b1b1b;border:1px solid #ffffff1a;border-radius:12px;padding:4px;z-index:1300;transition:margin-left .2s;}
+.basemap button{border-radius:8px;color:#d4d4d4;} .basemap button.active{background:#f1f1f1;color:#1b1b1b;}
+.tools{position:absolute;top:10px;right:10px;z-index:1200;}
+.farm-toggle,.farm-gps{width:42px;height:42px;display:flex;align-items:center;justify-content:center;background:#262626;border:1px solid #ffffff1a;border-radius:8px;color:#d4d4d4;cursor:pointer;}
+.farm-toggle.active{background:#f1f1f1;color:#1b1b1b;}
+.farm-toggle svg,.farm-gps svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+.farm-search{display:none;position:absolute;top:60px;left:10px;z-index:1200;width:min(340px,calc(100vw - 20px));padding:8px;background:#262626;border:1px solid #ffffff1a;border-radius:12px;transition:margin-left .2s;}
+.farm-search.visible{display:block;}
+.farm-search-row{display:flex;gap:5px;}
+.farm-search-row input{flex:1;min-width:0;height:32px;padding:0 8px;background:#1b1b1b;border:1px solid #777;border-radius:8px;color:#fff;font-size:12px;outline:none;}
+.farm-search-row button{height:32px;padding:0 12px;background:#f1f1f1;border:0;border-radius:8px;color:#1b1b1b;font-size:12px;font-weight:700;cursor:pointer;}
+.farm-search-results{display:none;margin-top:7px;max-height:260px;overflow-y:auto;} .farm-search-results.show{display:block;}
+.farm-search-count,.farm-search-empty{font-size:11px;color:#d4d4d4;margin-bottom:5px;}
+.farm-search-item{display:block;width:100%;text-align:left;padding:7px 8px;margin-bottom:4px;background:#303030;border:1px solid #ffffff1a;border-radius:8px;color:#d4d4d4;cursor:pointer;}
+.farm-search-item strong{display:block;color:#fff;font-size:12px;} .farm-search-item span{display:block;font-size:10px;}
+.farm-gps{display:none;position:absolute;top:112px;left:10px;z-index:1150;border-radius:50%;transition:margin-left .2s;}
+.farm-gps.visible{display:flex;} .farm-gps.active{color:#a1caff;border-color:#a1caff;}
+.leaflet-marker-pane{z-index:660!important;}
+.marker-dot{position:relative;} .marker-dot::after{content:'';position:absolute;inset:-6px;border-radius:50%;}
+.custom-popup .leaflet-popup-content-wrapper,.farm-popup .leaflet-popup-content-wrapper{background:#262626;border:1px solid #ffffff1a;border-radius:12px;color:#fff;}
+.custom-popup .leaflet-popup-tip,.farm-popup .leaflet-popup-tip{background:#262626;}
+.pp-tag{background:#303030;color:#d4d4d4;} .pp-row{color:#9e9e9e;} .pp-per{border-color:#ffffff1a;}
+.farm-popup-card{min-width:210px;} .farm-popup-tag{display:inline-block;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:700;margin-bottom:6px;}
+.farm-popup-title{font-size:14px;font-weight:700;margin-bottom:6px;} .farm-popup-row{font-size:11px;color:#d4d4d4;margin-top:3px;} .farm-popup-row b{color:#fff;}
+@media (min-width:701px){ body:not(.side-closed) .basemap,body:not(.side-closed) .farm-search,body:not(.side-closed) .farm-gps{margin-left:280px;} }
+@media (max-width:700px){
+ body:not(.side-closed) #side-dim{display:block;position:fixed;inset:0;background:#0008;z-index:1500;}
+ .basemap{top:10px;} .tools{top:62px;} .farm-search{top:114px;} .farm-gps{top:166px;}
+}
+</style>
+<style>
+.marker-dot{width:10px!important;height:10px!important;margin:2px;}
+.dot{width:10px;height:10px;}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<aside id="side">
+<div class="side-title">2026년 고수온 지속·30℃ 도달 관측소 지도</div>
+<div class="tab-bar">
+    <button class="tab-btn active" data-tab="28" onclick="switchTab('28')">28℃ 이상 5일 지속<span class="tab-sub">연속 5일↑</span></button>
+    <button class="tab-btn" data-tab="30" onclick="switchTab('30')">30℃ 이상 도달<span class="tab-sub">1일 이상</span></button>
+  </div>
+<div class="box stat" id="stat"></div>
+<div class="box legend" id="legend"></div>
+<div class="box list" id="list"><div class="list-head" onclick="this.parentElement.classList.toggle('collapsed')"><span id="list-title"></span><span>▾</span></div><div class="list-body" id="list-body"></div></div>
+<div class="meta">2026. 7. 1.~10. 8. · 일평균(00~13시) 표층수온 · 실시간 관측소 <b>210개소</b> 기준</div>
+</aside>
+<button id="side-btn" type="button" aria-label="메뉴 접기/펼치기" title="메뉴 접기/펼치기"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+<div id="side-dim"></div>
+<div class="box basemap" id="basemap">
+  <button data-mode="night" class="active" onclick="setBasemap('night')">야간지도</button>
+  <button data-mode="white" onclick="setBasemap('white')">백색지도</button>
+  <button data-mode="satellite" onclick="setBasemap('satellite')">영상지도</button>
+</div>
+<div class="tools"><button class="farm-toggle" id="farm-toggle" type="button" aria-label="양식장 표시" title="양식장 표시">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"></path><path d="M4 4l16 16M20 4L4 20M12 4v16M4 12h16"></path></svg>
+    </button></div>
+<div class="farm-search" id="farm-search" role="search"><div class="farm-search-row"><input id="farm-search-input" type="text" placeholder="양식번호 입력" autocomplete="off" aria-label="양식번호 입력"><button id="farm-search-button" type="button">검색</button></div><div class="farm-search-results" id="farm-search-results"></div></div>
+<button class="farm-gps" id="farm-gps" type="button" aria-label="내 위치 표시" title="내 위치 표시">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path></svg>
+  </button>
+<script>
+const DATA = {"s28": [{"sd": "충남", "sea": "서해", "name": "보령 소도", "code": "fbsp5", "org": "보령시청", "n": 1, "maxrun": 9, "total": 9, "periods": "8.2.~8.10.(9일)", "tmax": 28.9, "lat": 36.3969, "lon": 126.4328}, {"sd": "충남", "sea": "서해", "name": "서산 창리", "code": "fsch6", "org": "국립수산과학원", "n": 2, "maxrun": 22, "total": 28, "periods": "7.31.~8.21.(22일), 8.26.~8.31.(6일)", "tmax": 30.1, "lat": 36.6163, "lon": 126.3717}, {"sd": "충남", "sea": "서해", "name": "서천 마량", "code": "bsmi5", "org": "기상청", "n": 1, "maxrun": 13, "total": 13, "periods": "7.30.~8.11.(13일)", "tmax": 29.6, "lat": 36.1669, "lon": 126.3328}, {"sd": "충남", "sea": "서해", "name": "태안 고남", "code": "br001", "org": "국립수산과학원", "n": 1, "maxrun": 11, "total": 11, "periods": "8.1.~8.11.(11일)", "tmax": 29.5, "lat": 36.4158, "lon": 126.4333}, {"sd": "충남", "sea": "서해", "name": "태안 내포", "code": "btni5", "org": "기상청", "n": 2, "maxrun": 18, "total": 25, "periods": "7.29.~8.15.(18일), 8.24.~8.30.(7일)", "tmax": 30.6, "lat": 36.4672, "lon": 126.4394}, {"sd": "충남", "sea": "서해", "name": "태안 대야도", "code": "ftdk5", "org": "태안군청", "n": 2, "maxrun": 18, "total": 23, "periods": "7.30.~8.16.(18일), 8.26.~8.30.(5일)", "tmax": 30.6, "lat": 36.4808, "lon": 126.4202}, {"sd": "충남", "sea": "서해", "name": "태안 안면도", "code": "btai5", "org": "기상청", "n": 1, "maxrun": 8, "total": 8, "periods": "8.1.~8.8.(8일)", "tmax": 28.6, "lat": 36.5369, "lon": 126.2981}, {"sd": "전북", "sea": "서해", "name": "군산 비안도", "code": "bgbi5", "org": "기상청", "n": 1, "maxrun": 12, "total": 12, "periods": "7.28.~8.8.(12일)", "tmax": 30.4, "lat": 35.7404, "lon": 126.3523}, {"sd": "전북", "sea": "서해", "name": "군산 횡경도", "code": "bghi5", "org": "기상청", "n": 1, "maxrun": 5, "total": 5, "periods": "7.29.~8.2.(5일)", "tmax": 28.2, "lat": 35.8881, "lon": 126.4256}, {"sd": "전북", "sea": "서해", "name": "부안 변산", "code": "bbbi5", "org": "기상청", "n": 1, "maxrun": 11, "total": 11, "periods": "7.29.~8.8.(11일)", "tmax": 29.7, "lat": 35.6592, "lon": 126.4592}, {"sd": "전북", "sea": "서해", "name": "부안 위도", "code": "bbwi5", "org": "기상청", "n": 1, "maxrun": 12, "total": 12, "periods": "7.29.~8.9.(12일)", "tmax": 29.7, "lat": 35.6584, "lon": 126.261}, {"sd": "전남", "sea": "남해", "name": "강진 마량", "code": "fgmk6", "org": "전남도(글로비트)", "n": 1, "maxrun": 11, "total": 11, "periods": "8.24.~9.3.(11일)", "tmax": 29.0, "lat": 34.4439, "lon": 126.8125}, {"sd": "전남", "sea": "남해", "name": "강진 사초", "code": "fgsl6", "org": "전남도(글로비트)", "n": 1, "maxrun": 17, "total": 17, "periods": "8.19.~9.4.(17일)", "tmax": 30.1, "lat": 34.459908, "lon": 126.76908}, {"sd": "전남", "sea": "남해", "name": "고흥 남열", "code": "fgnm6", "org": "전남도(글로비트)", "n": 2, "maxrun": 16, "total": 22, "periods": "7.23.~7.28.(6일), 8.20.~9.4.(16일)", "tmax": 30.5, "lat": 34.571285, "lon": 127.46555}, {"sd": "전남", "sea": "남해", "name": "고흥 동촌", "code": "fgdl4", "org": "전남도(글로비트)", "n": 1, "maxrun": 10, "total": 10, "periods": "8.22.~8.31.(10일)", "tmax": 28.5, "lat": 34.43298, "lon": 127.22576}, {"sd": "전남", "sea": "남해", "name": "고흥 발포", "code": "fgpo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 13, "total": 13, "periods": "8.22.~9.3.(13일)", "tmax": 29.1, "lat": 34.44157, "lon": 127.37014}, {"sd": "전남", "sea": "남해", "name": "고흥 염포", "code": "fgyo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 5, "total": 5, "periods": "8.24.~8.28.(5일)", "tmax": 29.8, "lat": 34.427094, "lon": 127.48958}, {"sd": "전남", "sea": "남해", "name": "고흥 영남", "code": "fgym6", "org": "전남도(글로비트)", "n": 1, "maxrun": 17, "total": 17, "periods": "8.20.~9.5.(17일)", "tmax": 29.7, "lat": 34.634468, "lon": 127.49454}, {"sd": "전남", "sea": "남해", "name": "고흥 월하", "code": "fgwo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 20, "total": 20, "periods": "7.20.~8.8.(20일)", "tmax": 31.0, "lat": 34.687668, "lon": 127.23173}, {"sd": "전남", "sea": "남해", "name": "고흥 익금", "code": "fgim6", "org": "전남도(글로비트)", "n": 1, "maxrun": 16, "total": 16, "periods": "8.20.~9.4.(16일)", "tmax": 29.9, "lat": 34.496323, "lon": 127.39597}, {"sd": "전남", "sea": "남해", "name": "고흥 지죽", "code": "fgjm6", "org": "전남도(글로비트)", "n": 1, "maxrun": 13, "total": 13, "periods": "8.22.~9.3.(13일)", "tmax": 29.0, "lat": 34.441685, "lon": 127.29616}, {"sd": "전남", "sea": "남해", "name": "고흥 화도", "code": "fghk5", "org": "전남도(글로비트)", "n": 1, "maxrun": 8, "total": 8, "periods": "8.27.~9.3.(8일)", "tmax": 28.4, "lat": 34.502983, "lon": 127.146095}, {"sd": "전남", "sea": "서해", "name": "무안 도리포", "code": "fmdka", "org": "전남도(글로비트)", "n": 1, "maxrun": 38, "total": 38, "periods": "7.30.~9.5.(38일)", "tmax": 31.1, "lat": 35.154137, "lon": 126.34794}, {"sd": "전남", "sea": "서해", "name": "무안 서북", "code": "fmsm6", "org": "전남도(글로비트)", "n": 2, "maxrun": 19, "total": 27, "periods": "7.28.~8.15.(19일), 8.23.~8.30.(8일)", "tmax": 30.3, "lat": 35.152016, "lon": 126.27908}, {"sd": "전남", "sea": "서해", "name": "무안 성내", "code": "fmsj7", "org": "전남도(글로비트)", "n": 2, "maxrun": 22, "total": 40, "periods": "7.25.~8.15.(22일), 8.19.~9.5.(18일)", "tmax": 30.3, "lat": 34.914722, "lon": 126.34817}, {"sd": "전남", "sea": "남해", "name": "보성 동율", "code": "fbdka", "org": "전남도(글로비트)", "n": 2, "maxrun": 23, "total": 39, "periods": "7.19.~8.10.(23일), 8.21.~9.5.(16일)", "tmax": 31.1, "lat": 34.6618, "lon": 127.0993}, {"sd": "전남", "sea": "남해", "name": "보성 해평", "code": "fbhl7", "org": "전남도(글로비트)", "n": 2, "maxrun": 22, "total": 40, "periods": "7.19.~8.9.(22일), 8.20.~9.6.(18일)", "tmax": 31.3, "lat": 34.72887, "lon": 127.22212}, {"sd": "전남", "sea": "서해", "name": "신안 어의", "code": "fsej7", "org": "전남도(글로비트)", "n": 2, "maxrun": 16, "total": 22, "periods": "7.30.~8.14.(16일), 8.25.~8.30.(6일)", "tmax": 29.9, "lat": 35.1151, "lon": 126.1926}, {"sd": "전남", "sea": "남해", "name": "여수 군내", "code": "fygl4", "org": "전남도(글로비트)", "n": 1, "maxrun": 12, "total": 12, "periods": "8.21.~9.1.(12일)", "tmax": 28.9, "lat": 34.617943, "lon": 127.71232}, {"sd": "전남", "sea": "남해", "name": "여수 금오도", "code": "byki5", "org": "기상청", "n": 1, "maxrun": 6, "total": 6, "periods": "8.23.~8.28.(6일)", "tmax": 29.2, "lat": 34.5667, "lon": 127.7767}, {"sd": "전남", "sea": "남해", "name": "여수 나진", "code": "fynm6", "org": "전남도(글로비트)", "n": 3, "maxrun": 19, "total": 44, "periods": "7.18.~7.29.(12일), 8.3.~8.15.(13일), 8.19.~9.6.(19일)", "tmax": 31.7, "lat": 34.703186, "lon": 127.62541}, {"sd": "전남", "sea": "남해", "name": "여수 대율", "code": "fydl4", "org": "전남도(글로비트)", "n": 1, "maxrun": 14, "total": 14, "periods": "8.22.~9.4.(14일)", "tmax": 29.9, "lat": 34.609753, "lon": 127.794365}, {"sd": "전남", "sea": "남해", "name": "여수 덕촌", "code": "fycm6", "org": "전남도(글로비트)", "n": 1, "maxrun": 10, "total": 10, "periods": "8.21.~8.30.(10일)", "tmax": 29.4, "lat": 34.032036, "lon": 127.30178}, {"sd": "전남", "sea": "남해", "name": "여수 돌산", "code": "fydo4", "org": "전남도(글로비트)", "n": 2, "maxrun": 16, "total": 24, "periods": "7.22.~7.29.(8일), 8.20.~9.4.(16일)", "tmax": 29.9, "lat": 34.72362, "lon": 127.73814}, {"sd": "전남", "sea": "남해", "name": "여수 동두", "code": "fydo9", "org": "전남도(글로비트)", "n": 1, "maxrun": 15, "total": 15, "periods": "8.21.~9.4.(15일)", "tmax": 29.3, "lat": 34.6188, "lon": 127.6496}, {"sd": "전남", "sea": "남해", "name": "여수 백야", "code": "fybo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 15, "total": 15, "periods": "8.21.~9.4.(15일)", "tmax": 29.2, "lat": 34.624817, "lon": 127.63411}, {"sd": "전남", "sea": "남해", "name": "여수 송고", "code": "fysl4", "org": "전남도(글로비트)", "n": 1, "maxrun": 5, "total": 5, "periods": "8.24.~8.28.(5일)", "tmax": 28.5, "lat": 34.547443, "lon": 127.72363}, {"sd": "전남", "sea": "남해", "name": "여수 신월", "code": "km001", "org": "국립수산과학원", "n": 1, "maxrun": 12, "total": 12, "periods": "8.24.~9.4.(12일)", "tmax": 29.8, "lat": 34.687, "lon": 127.708}, {"sd": "전남", "sea": "남해", "name": "여수 신월2", "code": "fysk9", "org": "전남도(글로비트)", "n": 3, "maxrun": 17, "total": 33, "periods": "7.22.~7.30.(9일), 8.1.~8.7.(7일), 8.20.~9.5.(17일)", "tmax": 30.7, "lat": 34.718952, "lon": 127.71381}, {"sd": "전남", "sea": "남해", "name": "여수 여자", "code": "fyym6", "org": "전남도(글로비트)", "n": 3, "maxrun": 17, "total": 35, "periods": "7.21.~7.29.(9일), 8.1.~8.9.(9일), 8.20.~9.5.(17일)", "tmax": 30.5, "lat": 34.749435, "lon": 127.51497}, {"sd": "전남", "sea": "남해", "name": "여수 중앙", "code": "fyjo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 14, "total": 14, "periods": "8.22.~9.4.(14일)", "tmax": 29.8, "lat": 34.672222, "lon": 127.787994}, {"sd": "전남", "sea": "남해", "name": "여수 항대", "code": "fyhl7", "org": "전남도(글로비트)", "n": 2, "maxrun": 15, "total": 22, "periods": "7.24.~7.30.(7일), 8.20.~9.3.(15일)", "tmax": 30.2, "lat": 34.647552, "lon": 127.6863}, {"sd": "전남", "sea": "남해", "name": "여수 화산", "code": "fyhm6", "org": "전남도(글로비트)", "n": 1, "maxrun": 8, "total": 8, "periods": "8.23.~8.30.(8일)", "tmax": 28.5, "lat": 34.577194, "lon": 127.68967}, {"sd": "전남", "sea": "남해", "name": "여수 화태", "code": "fyho5", "org": "전남도(글로비트)", "n": 1, "maxrun": 7, "total": 7, "periods": "8.23.~8.29.(7일)", "tmax": 28.4, "lat": 34.5927, "lon": 127.7269}, {"sd": "전남", "sea": "서해", "name": "영광 낙월", "code": "byni5", "org": "기상청", "n": 2, "maxrun": 18, "total": 25, "periods": "7.28.~8.14.(18일), 8.24.~8.30.(7일)", "tmax": 30.6, "lat": 35.2006, "lon": 126.2103}, {"sd": "전남", "sea": "서해", "name": "영광 안마도", "code": "byai5", "org": "기상청", "n": 2, "maxrun": 10, "total": 15, "periods": "8.2.~8.11.(10일), 8.23.~8.27.(5일)", "tmax": 30.0, "lat": 35.4358, "lon": 126.1764}, {"sd": "전남", "sea": "남해", "name": "완도 가교", "code": "fwgf1", "org": "완도군청", "n": 1, "maxrun": 11, "total": 11, "periods": "8.24.~9.3.(11일)", "tmax": 28.6, "lat": 34.4347, "lon": 126.8083}, {"sd": "전남", "sea": "남해", "name": "완도 고마", "code": "fwgk8", "org": "전남도(글로비트)", "n": 1, "maxrun": 10, "total": 10, "periods": "8.22.~8.31.(10일)", "tmax": 29.2, "lat": 34.408993, "lon": 126.7147}, {"sd": "전남", "sea": "남해", "name": "완도 군외", "code": "fwgk5", "org": "전남도(글로비트)", "n": 1, "maxrun": 16, "total": 16, "periods": "8.20.~9.4.(16일)", "tmax": 30.0, "lat": 34.39063, "lon": 126.64401}, {"sd": "전남", "sea": "남해", "name": "완도 내리", "code": "fwnm6", "org": "전남도(글로비트)", "n": 1, "maxrun": 5, "total": 5, "periods": "8.23.~8.27.(5일)", "tmax": 28.9, "lat": 34.1895, "lon": 126.5248}, {"sd": "전남", "sea": "남해", "name": "완도 덕동", "code": "fwdo4", "org": "전남도(글로비트)", "n": 1, "maxrun": 7, "total": 7, "periods": "8.23.~8.29.(7일)", "tmax": 28.4, "lat": 34.386787, "lon": 126.8637}, {"sd": "전남", "sea": "남해", "name": "완도 송곡", "code": "fwsm6", "org": "전남도(글로비트)", "n": 1, "maxrun": 6, "total": 6, "periods": "8.24.~8.29.(6일)", "tmax": 28.5, "lat": 34.33734, "lon": 126.77633}, {"sd": "전남", "sea": "남해", "name": "장흥 내저", "code": "fjnk6", "org": "전남도(글로비트)", "n": 1, "maxrun": 13, "total": 13, "periods": "8.22.~9.3.(13일)", "tmax": 29.0, "lat": 34.435463, "lon": 126.86277}, {"sd": "전남", "sea": "남해", "name": "장흥 사촌", "code": "fjskb", "org": "전남도(글로비트)", "n": 2, "maxrun": 24, "total": 41, "periods": "7.22.~8.14.(24일), 8.20.~9.5.(17일)", "tmax": 30.6, "lat": 34.58817, "lon": 127.0272}, {"sd": "전남", "sea": "남해", "name": "진도 도목", "code": "fjdl4", "org": "전남도(글로비트)", "n": 2, "maxrun": 11, "total": 16, "periods": "7.24.~7.28.(5일), 8.20.~8.30.(11일)", "tmax": 29.9, "lat": 34.4019, "lon": 126.315}, {"sd": "전남", "sea": "남해", "name": "진도 회동", "code": "fjhk9", "org": "전남도(글로비트)", "n": 1, "maxrun": 6, "total": 6, "periods": "8.24.~8.29.(6일)", "tmax": 28.6, "lat": 34.399124, "lon": 126.40348}, {"sd": "전남", "sea": "서해", "name": "함평 석두", "code": "fhjj7", "org": "전남도(글로비트)", "n": 1, "maxrun": 51, "total": 51, "periods": "7.20.~9.8.(51일)", "tmax": 32.6, "lat": 35.082153, "lon": 126.41558}, {"sd": "전남", "sea": "남해", "name": "해남 북일", "code": "fhbl6", "org": "전남도(글로비트)", "n": 2, "maxrun": 19, "total": 36, "periods": "7.22.~8.9.(19일), 8.19.~9.4.(17일)", "tmax": 30.9, "lat": 34.43936, "lon": 126.73434}, {"sd": "전남", "sea": "남해", "name": "해남 상마", "code": "fhsk7", "org": "전남도(글로비트)", "n": 1, "maxrun": 8, "total": 8, "periods": "8.25.~9.1.(8일)", "tmax": 28.5, "lat": 34.468678, "lon": 126.40344}, {"sd": "전남", "sea": "남해", "name": "해남 학가", "code": "fhhk5", "org": "전남도(글로비트)", "n": 1, "maxrun": 11, "total": 11, "periods": "8.24.~9.3.(11일)", "tmax": 29.5, "lat": 34.404167, "lon": 126.48045}, {"sd": "전남", "sea": "남해", "name": "해남 화산", "code": "fhhfc", "org": "전남수산과학원", "n": 1, "maxrun": 10, "total": 10, "periods": "8.25.~9.3.(10일)", "tmax": 28.8, "lat": 34.4235, "lon": 126.4216}, {"sd": "경남", "sea": "남해", "name": "거제 복섬", "code": "fgbq5", "org": "거제시청", "n": 1, "maxrun": 5, "total": 5, "periods": "8.24.~8.28.(5일)", "tmax": 28.6, "lat": 34.8081, "lon": 128.5118}, {"sd": "경남", "sea": "남해", "name": "남해 강진", "code": "eng5c", "org": "국립수산과학원", "n": 1, "maxrun": 14, "total": 14, "periods": "8.22.~9.4.(14일)", "tmax": 29.2, "lat": 34.8746, "lon": 127.9522}, {"sd": "경남", "sea": "남해", "name": "남해 상주", "code": "bnsi5", "org": "기상청", "n": 1, "maxrun": 14, "total": 14, "periods": "8.21.~9.3.(14일)", "tmax": 29.3, "lat": 34.6964, "lon": 127.9925}, {"sd": "경남", "sea": "남해", "name": "남해 설천", "code": "fnsp7", "org": "남해군청", "n": 1, "maxrun": 15, "total": 15, "periods": "8.20.~9.3.(15일)", "tmax": 29.9, "lat": 34.936, "lon": 127.8608}, {"sd": "경남", "sea": "남해", "name": "남해 창선", "code": "fncp7", "org": "남해군청", "n": 1, "maxrun": 12, "total": 12, "periods": "8.21.~9.1.(12일)", "tmax": 28.8, "lat": 34.8972, "lon": 128.0403}, {"sd": "경남", "sea": "남해", "name": "사천 비토1", "code": "fsboa", "org": "사천시청", "n": 2, "maxrun": 16, "total": 22, "periods": "7.23.~7.28.(6일), 8.20.~9.4.(16일)", "tmax": 29.6, "lat": 34.965, "lon": 127.9961}, {"sd": "경남", "sea": "남해", "name": "사천 비토2", "code": "fsdoa", "org": "사천시청", "n": 2, "maxrun": 16, "total": 22, "periods": "7.23.~7.28.(6일), 8.20.~9.4.(16일)", "tmax": 29.6, "lat": 34.964, "lon": 127.9965}, {"sd": "경남", "sea": "남해", "name": "사천 비토3", "code": "fscoa", "org": "사천시청", "n": 2, "maxrun": 16, "total": 22, "periods": "7.23.~7.28.(6일), 8.20.~9.4.(16일)", "tmax": 29.8, "lat": 34.9641, "lon": 127.9956}, {"sd": "경남", "sea": "남해", "name": "사천 월등1", "code": "fswoa", "org": "사천시청", "n": 3, "maxrun": 8, "total": 21, "periods": "7.22.~7.29.(8일), 8.20.~8.27.(8일), 8.31.~9.4.(5일)", "tmax": 30.4, "lat": 34.97, "lon": 128.0011}, {"sd": "경남", "sea": "남해", "name": "사천 월등2", "code": "fsxoa", "org": "사천시청", "n": 2, "maxrun": 16, "total": 24, "periods": "7.22.~7.29.(8일), 8.20.~9.4.(16일)", "tmax": 29.8, "lat": 34.9656, "lon": 128.0002}, {"sd": "경남", "sea": "남해", "name": "진해 잠도", "code": "btji5", "org": "기상청", "n": 1, "maxrun": 12, "total": 12, "periods": "8.21.~9.1.(12일)", "tmax": 29.7, "lat": 35.058, "lon": 128.6808}, {"sd": "경남", "sea": "남해", "name": "통영 곤리", "code": "ftgp7", "org": "통영시청", "n": 1, "maxrun": 7, "total": 7, "periods": "8.21.~8.27.(7일)", "tmax": 29.6, "lat": 34.785, "lon": 128.3719}, {"sd": "경남", "sea": "남해", "name": "통영 달아", "code": "ftaq5", "org": "통영시청", "n": 1, "maxrun": 10, "total": 10, "periods": "8.21.~8.30.(10일)", "tmax": 29.0, "lat": 34.7696, "lon": 128.3951}, {"sd": "경남", "sea": "남해", "name": "통영 동좌", "code": "ftdp7", "org": "통영시청", "n": 1, "maxrun": 8, "total": 8, "periods": "8.23.~8.30.(8일)", "tmax": 29.0, "lat": 34.7974, "lon": 128.5118}, {"sd": "경남", "sea": "남해", "name": "통영 두미도", "code": "btdi5", "org": "기상청", "n": 1, "maxrun": 8, "total": 8, "periods": "8.21.~8.28.(8일)", "tmax": 29.5, "lat": 34.71, "lon": 128.1492}, {"sd": "경남", "sea": "남해", "name": "통영 모상", "code": "ftmp7", "org": "통영시청", "n": 2, "maxrun": 12, "total": 17, "periods": "7.24.~7.28.(5일), 8.21.~9.1.(12일)", "tmax": 30.4, "lat": 34.8232, "lon": 128.3565}, {"sd": "경남", "sea": "남해", "name": "통영 사량", "code": "ty005", "org": "국립수산과학원", "n": 1, "maxrun": 6, "total": 6, "periods": "8.23.~8.28.(6일)", "tmax": 28.7, "lat": 34.8022, "lon": 128.2463}, {"sd": "경남", "sea": "남해", "name": "통영 삼덕1", "code": "ftup7", "org": "통영시청", "n": 1, "maxrun": 10, "total": 10, "periods": "8.21.~8.30.(10일)", "tmax": 29.2, "lat": 34.7848, "lon": 128.388}, {"sd": "경남", "sea": "남해", "name": "통영 삼덕2", "code": "fttp7", "org": "통영시청", "n": 1, "maxrun": 10, "total": 10, "periods": "8.21.~8.30.(10일)", "tmax": 29.6, "lat": 34.7901, "lon": 128.3819}, {"sd": "경남", "sea": "남해", "name": "통영 삼덕3", "code": "ftsp7", "org": "통영시청", "n": 1, "maxrun": 12, "total": 12, "periods": "8.20.~8.31.(12일)", "tmax": 29.6, "lat": 34.793, "lon": 128.3726}, {"sd": "경남", "sea": "남해", "name": "통영 수월", "code": "ftsj3", "org": "국립수산과학원", "n": 1, "maxrun": 7, "total": 7, "periods": "8.23.~8.29.(7일)", "tmax": 28.9, "lat": 34.8222, "lon": 128.345}, {"sd": "경남", "sea": "남해", "name": "통영 연화도", "code": "btyi5", "org": "기상청", "n": 1, "maxrun": 9, "total": 9, "periods": "8.23.~8.31.(9일)", "tmax": 28.8, "lat": 34.6733, "lon": 128.3653}, {"sd": "경남", "sea": "남해", "name": "통영 오비", "code": "ftoq5", "org": "통영시청", "n": 2, "maxrun": 14, "total": 19, "periods": "7.24.~7.28.(5일), 8.21.~9.3.(14일)", "tmax": 30.2, "lat": 34.8167, "lon": 128.3614}, {"sd": "경남", "sea": "남해", "name": "통영 욕지", "code": "ftyp7", "org": "통영시청", "n": 1, "maxrun": 6, "total": 6, "periods": "8.24.~8.29.(6일)", "tmax": 28.2, "lat": 34.6365, "lon": 128.275}, {"sd": "경남", "sea": "남해", "name": "통영 장구도", "code": "fthq5", "org": "통영시청", "n": 1, "maxrun": 13, "total": 13, "periods": "8.22.~9.3.(13일)", "tmax": 30.2, "lat": 34.8742, "lon": 128.351}, {"sd": "경남", "sea": "남해", "name": "통영 저림2", "code": "ftjq5", "org": "통영시청", "n": 1, "maxrun": 6, "total": 6, "periods": "8.22.~8.27.(6일)", "tmax": 28.4, "lat": 34.7512, "lon": 128.4178}, {"sd": "경남", "sea": "남해", "name": "통영 저림3", "code": "ftlq5", "org": "통영시청", "n": 1, "maxrun": 6, "total": 6, "periods": "8.22.~8.27.(6일)", "tmax": 28.8, "lat": 34.7498, "lon": 128.4178}, {"sd": "경남", "sea": "남해", "name": "통영 좌도", "code": "ftdq5", "org": "통영시청", "n": 1, "maxrun": 10, "total": 10, "periods": "8.23.~9.1.(10일)", "tmax": 29.3, "lat": 34.8013, "lon": 128.5103}, {"sd": "경남", "sea": "남해", "name": "통영 풍화", "code": "ftp4c", "org": "국립수산과학원", "n": 1, "maxrun": 8, "total": 8, "periods": "8.23.~8.30.(8일)", "tmax": 28.9, "lat": 34.8348, "lon": 128.3353}, {"sd": "경남", "sea": "남해", "name": "통영 함박", "code": "fthp7", "org": "통영시청", "n": 2, "maxrun": 14, "total": 21, "periods": "7.24.~7.30.(7일), 8.21.~9.3.(14일)", "tmax": 30.0, "lat": 34.841, "lon": 128.343}, {"sd": "경남", "sea": "남해", "name": "통영 해란", "code": "ftrp7", "org": "통영시청", "n": 1, "maxrun": 12, "total": 12, "periods": "8.21.~9.1.(12일)", "tmax": 29.9, "lat": 34.8137, "lon": 128.3688}, {"sd": "울산", "sea": "동해", "name": "온양", "code": "byyh3", "org": "한수원", "n": 1, "maxrun": 6, "total": 6, "periods": "8.3.~8.8.(6일)", "tmax": 29.2, "lat": 37.0194, "lon": 129.425}, {"sd": "경북", "sea": "동해", "name": "나곡", "code": "bngh3", "org": "한수원", "n": 1, "maxrun": 5, "total": 5, "periods": "8.3.~8.7.(5일)", "tmax": 29.2, "lat": 37.1191, "lon": 129.3958}, {"sd": "경북", "sea": "동해", "name": "덕천", "code": "bdch3", "org": "한수원", "n": 1, "maxrun": 5, "total": 5, "periods": "8.3.~8.7.(5일)", "tmax": 29.4, "lat": 37.1, "lon": 129.4041}, {"sd": "제주", "sea": "남해", "name": "서제주", "code": "ejj47", "org": "국립수산과학원", "n": 1, "maxrun": 5, "total": 5, "periods": "8.6.~8.10.(5일)", "tmax": 29.0, "lat": 33.3104, "lon": 126.164}, {"sd": "제주", "sea": "남해", "name": "제주 가파도", "code": "bjgi5", "org": "기상청", "n": 2, "maxrun": 8, "total": 14, "periods": "8.5.~8.10.(6일), 8.21.~8.28.(8일)", "tmax": 29.2, "lat": 33.1626, "lon": 126.2639}, {"sd": "제주", "sea": "남해", "name": "제주 신산", "code": "bjsi5", "org": "기상청", "n": 1, "maxrun": 9, "total": 9, "periods": "8.2.~8.10.(9일)", "tmax": 29.5, "lat": 33.3778, "lon": 126.9058}, {"sd": "제주", "sea": "남해", "name": "제주 영락", "code": "bjoi5", "org": "기상청", "n": 2, "maxrun": 9, "total": 15, "periods": "8.5.~8.10.(6일), 8.21.~8.29.(9일)", "tmax": 29.4, "lat": 33.2386, "lon": 126.1947}, {"sd": "제주", "sea": "남해", "name": "제주 용담", "code": "bjyi5", "org": "기상청", "n": 3, "maxrun": 9, "total": 20, "periods": "7.25.~8.2.(9일), 8.22.~8.26.(5일), 8.28.~9.2.(6일)", "tmax": 29.8, "lat": 33.5253, "lon": 126.4939}, {"sd": "제주", "sea": "남해", "name": "제주 중문", "code": "bjni5", "org": "기상청", "n": 2, "maxrun": 17, "total": 28, "periods": "8.3.~8.13.(11일), 8.20.~9.5.(17일)", "tmax": 30.1, "lat": 33.2254, "lon": 126.3928}, {"sd": "제주", "sea": "남해", "name": "제주 협재", "code": "bjhi5", "org": "기상청", "n": 2, "maxrun": 9, "total": 15, "periods": "7.25.~7.30.(6일), 8.22.~8.30.(9일)", "tmax": 28.9, "lat": 33.4005, "lon": 126.2091}], "s30": [{"sd": "충남", "sea": "서해", "name": "서산 창리", "code": "fsch6", "org": "국립수산과학원", "first": "8.9.", "last": "8.9.", "total": 1, "maxrun": 1, "periods": "8.9.(1일)", "tmax": 30.1, "tmaxd": "8.9.", "lat": 36.6163, "lon": 126.3717}, {"sd": "충남", "sea": "서해", "name": "태안 내포", "code": "btni5", "org": "기상청", "first": "8.5.", "last": "8.9.", "total": 5, "maxrun": 5, "periods": "8.5.~8.9.(5일)", "tmax": 30.6, "tmaxd": "8.7.", "lat": 36.4672, "lon": 126.4394}, {"sd": "충남", "sea": "서해", "name": "태안 대야도", "code": "ftdk5", "org": "태안군청", "first": "8.8.", "last": "8.9.", "total": 2, "maxrun": 2, "periods": "8.8.~8.9.(2일)", "tmax": 30.6, "tmaxd": "8.8.", "lat": 36.4808, "lon": 126.4202}, {"sd": "전북", "sea": "서해", "name": "군산 비안도", "code": "bgbi5", "org": "기상청", "first": "8.6.", "last": "8.6.", "total": 1, "maxrun": 1, "periods": "8.6.(1일)", "tmax": 30.4, "tmaxd": "8.6.", "lat": 35.7404, "lon": 126.3523}, {"sd": "전남", "sea": "남해", "name": "강진 사초", "code": "fgsl6", "org": "전남도(글로비트)", "first": "8.25.", "last": "8.25.", "total": 1, "maxrun": 1, "periods": "8.25.(1일)", "tmax": 30.1, "tmaxd": "8.25.", "lat": 34.459908, "lon": 126.76908}, {"sd": "전남", "sea": "남해", "name": "고흥 남열", "code": "fgnm6", "org": "전남도(글로비트)", "first": "8.25.", "last": "8.29.", "total": 5, "maxrun": 5, "periods": "8.25.~8.29.(5일)", "tmax": 30.5, "tmaxd": "8.27.", "lat": 34.571285, "lon": 127.46555}, {"sd": "전남", "sea": "남해", "name": "고흥 월하", "code": "fgwo4", "org": "전남도(글로비트)", "first": "7.24.", "last": "8.7.", "total": 10, "maxrun": 7, "periods": "7.24.~7.30.(7일), 8.5.~8.7.(3일)", "tmax": 31.0, "tmaxd": "7.27.", "lat": 34.687668, "lon": 127.23173}, {"sd": "전남", "sea": "서해", "name": "무안 도리포", "code": "fmdka", "org": "전남도(글로비트)", "first": "7.30.", "last": "8.27.", "total": 14, "maxrun": 12, "periods": "7.30.(1일), 8.1.~8.12.(12일), 8.27.(1일)", "tmax": 31.1, "tmaxd": "8.8.", "lat": 35.154137, "lon": 126.34794}, {"sd": "전남", "sea": "서해", "name": "무안 서북", "code": "fmsm6", "org": "전남도(글로비트)", "first": "8.4.", "last": "8.10.", "total": 5, "maxrun": 2, "periods": "8.4.~8.5.(2일), 8.7.~8.8.(2일), 8.10.(1일)", "tmax": 30.3, "tmaxd": "8.8.", "lat": 35.152016, "lon": 126.27908}, {"sd": "전남", "sea": "서해", "name": "무안 성내", "code": "fmsj7", "org": "전남도(글로비트)", "first": "8.5.", "last": "8.9.", "total": 5, "maxrun": 5, "periods": "8.5.~8.9.(5일)", "tmax": 30.3, "tmaxd": "8.8.", "lat": 34.914722, "lon": 126.34817}, {"sd": "전남", "sea": "남해", "name": "보성 동율", "code": "fbdka", "org": "전남도(글로비트)", "first": "7.25.", "last": "9.3.", "total": 19, "maxrun": 10, "periods": "7.25.~7.29.(5일), 8.5.~8.8.(4일), 8.25.~9.3.(10일)", "tmax": 31.1, "tmaxd": "7.28.", "lat": 34.6618, "lon": 127.0993}, {"sd": "전남", "sea": "남해", "name": "보성 해평", "code": "fbhl7", "org": "전남도(글로비트)", "first": "7.24.", "last": "9.3.", "total": 20, "maxrun": 6, "periods": "7.24.~7.29.(6일), 8.3.~8.8.(6일), 8.23.(1일), 8.26.~8.28.(3일), 8.30.(1일), 9.1.~9.3.(3일)", "tmax": 31.3, "tmaxd": "8.7.", "lat": 34.72887, "lon": 127.22212}, {"sd": "전남", "sea": "남해", "name": "여수 나진", "code": "fynm6", "org": "전남도(글로비트)", "first": "7.25.", "last": "9.3.", "total": 21, "maxrun": 12, "periods": "7.25.~7.28.(4일), 8.5.~8.9.(5일), 8.23.~9.3.(12일)", "tmax": 31.7, "tmaxd": "8.27.", "lat": 34.703186, "lon": 127.62541}, {"sd": "전남", "sea": "남해", "name": "여수 신월2", "code": "fysk9", "org": "전남도(글로비트)", "first": "8.26.", "last": "8.28.", "total": 3, "maxrun": 3, "periods": "8.26.~8.28.(3일)", "tmax": 30.7, "tmaxd": "8.27.", "lat": 34.718952, "lon": 127.71381}, {"sd": "전남", "sea": "남해", "name": "여수 여자", "code": "fyym6", "org": "전남도(글로비트)", "first": "7.26.", "last": "9.3.", "total": 11, "maxrun": 9, "periods": "7.26.~7.27.(2일), 8.26.~9.3.(9일)", "tmax": 30.5, "tmaxd": "8.27.", "lat": 34.749435, "lon": 127.51497}, {"sd": "전남", "sea": "남해", "name": "여수 항대", "code": "fyhl7", "org": "전남도(글로비트)", "first": "8.27.", "last": "8.27.", "total": 1, "maxrun": 1, "periods": "8.27.(1일)", "tmax": 30.2, "tmaxd": "8.27.", "lat": 34.647552, "lon": 127.6863}, {"sd": "전남", "sea": "서해", "name": "영광 낙월", "code": "byni5", "org": "기상청", "first": "8.5.", "last": "8.10.", "total": 6, "maxrun": 6, "periods": "8.5.~8.10.(6일)", "tmax": 30.6, "tmaxd": "8.8.", "lat": 35.2006, "lon": 126.2103}, {"sd": "전남", "sea": "서해", "name": "영광 안마도", "code": "byai5", "org": "기상청", "first": "8.8.", "last": "8.8.", "total": 1, "maxrun": 1, "periods": "8.8.(1일)", "tmax": 30.0, "tmaxd": "8.8.", "lat": 35.4358, "lon": 126.1764}, {"sd": "전남", "sea": "남해", "name": "완도 군외", "code": "fwgk5", "org": "전남도(글로비트)", "first": "8.27.", "last": "8.27.", "total": 1, "maxrun": 1, "periods": "8.27.(1일)", "tmax": 30.0, "tmaxd": "8.27.", "lat": 34.39063, "lon": 126.64401}, {"sd": "전남", "sea": "남해", "name": "장흥 사촌", "code": "fjskb", "org": "전남도(글로비트)", "first": "7.26.", "last": "8.30.", "total": 10, "maxrun": 6, "periods": "7.26.~7.29.(4일), 8.25.~8.30.(6일)", "tmax": 30.6, "tmaxd": "7.28.", "lat": 34.58817, "lon": 127.0272}, {"sd": "전남", "sea": "서해", "name": "함평 석두", "code": "fhjj7", "org": "전남도(글로비트)", "first": "7.27.", "last": "8.31.", "total": 26, "maxrun": 19, "periods": "7.27.~8.14.(19일), 8.25.~8.31.(7일)", "tmax": 32.6, "tmaxd": "8.7.", "lat": 35.082153, "lon": 126.41558}, {"sd": "전남", "sea": "남해", "name": "해남 북일", "code": "fhbl6", "org": "전남도(글로비트)", "first": "7.26.", "last": "8.30.", "total": 8, "maxrun": 7, "periods": "7.26.(1일), 8.24.~8.30.(7일)", "tmax": 30.9, "tmaxd": "8.27.", "lat": 34.43936, "lon": 126.73434}, {"sd": "경남", "sea": "남해", "name": "사천 월등1", "code": "fswoa", "org": "사천시청", "first": "7.26.", "last": "8.24.", "total": 3, "maxrun": 2, "periods": "7.26.~7.27.(2일), 8.24.(1일)", "tmax": 30.4, "tmaxd": "7.26.", "lat": 34.97, "lon": 128.0011}, {"sd": "경남", "sea": "남해", "name": "통영 모상", "code": "ftmp7", "org": "통영시청", "first": "7.27.", "last": "8.28.", "total": 5, "maxrun": 3, "periods": "7.27.(1일), 8.24.~8.26.(3일), 8.28.(1일)", "tmax": 30.4, "tmaxd": "8.25.", "lat": 34.8232, "lon": 128.3565}, {"sd": "경남", "sea": "남해", "name": "통영 오비", "code": "ftoq5", "org": "통영시청", "first": "8.24.", "last": "8.28.", "total": 3, "maxrun": 2, "periods": "8.24.~8.25.(2일), 8.28.(1일)", "tmax": 30.2, "tmaxd": "8.25.", "lat": 34.8167, "lon": 128.3614}, {"sd": "경남", "sea": "남해", "name": "통영 장구도", "code": "fthq5", "org": "통영시청", "first": "7.26.", "last": "9.1.", "total": 4, "maxrun": 2, "periods": "7.26.(1일), 8.28.(1일), 8.31.~9.1.(2일)", "tmax": 30.4, "tmaxd": "7.26.", "lat": 34.8742, "lon": 128.351}, {"sd": "경남", "sea": "남해", "name": "통영 함박", "code": "fthp7", "org": "통영시청", "first": "8.25.", "last": "8.25.", "total": 1, "maxrun": 1, "periods": "8.25.(1일)", "tmax": 30.0, "tmaxd": "8.25.", "lat": 34.841, "lon": 128.343}, {"sd": "제주", "sea": "남해", "name": "제주 중문", "code": "bjni5", "org": "기상청", "first": "8.5.", "last": "8.6.", "total": 2, "maxrun": 2, "periods": "8.5.~8.6.(2일)", "tmax": 30.1, "tmaxd": "8.5.", "lat": 33.2254, "lon": 126.3928}]};
+const COLOR = {'28':'#f28c28','30':'#e63946'};
+const VWORLD_API_KEY = '157B3208-B2B2-3F62-91D0-A3C82B0ACF1F';
+const map = L.map('map',{center:[35.2,127.3],zoom:7,zoomControl:false});
+L.control.zoom({position:'bottomright'}).addTo(map);
+const base = {
+  night: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles &copy; Esri',maxZoom:16}),
+  white: L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${VWORLD_API_KEY}/white/{z}/{y}/{x}.png`,{attribution:'&copy; VWorld',maxZoom:19,minZoom:6}),
+  satellite: L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${VWORLD_API_KEY}/Satellite/{z}/{y}/{x}.jpeg`,{attribution:'&copy; VWorld 위성영상',maxZoom:19,minZoom:6})
+};
+let baseMode='night'; base.night.addTo(map);
+function setBasemap(m){ if(m===baseMode) return; map.removeLayer(base[baseMode]); base[m].addTo(map); baseMode=m;
+  document.querySelectorAll('#basemap button').forEach(b=>b.classList.toggle('active',b.dataset.mode===m)); }
+function icon(c){ return L.divIcon({className:'',html:`<div class="marker-dot" style="width:14px;height:14px;background:${c}"></div>`,iconSize:[14,14],iconAnchor:[7,7],popupAnchor:[0,-8]}); }
+function pop28(s){ return `<div class="pp"><div class="pp-name">${s.name}</div><span class="pp-tag">${s.sd} · ${s.sea} · ${s.org||''}</span>
+  <div class="pp-big" style="color:${COLOR['28']}">${s.maxrun}<small>일 (최장 연속)</small></div>
+  <div class="pp-row"><span>28℃↑ 5일 이상 구간</span><span>${s.n}회 · 합계 ${s.total}일</span></div>
+  <div class="pp-row"><span>구간 최고수온</span><span>${s.tmax.toFixed(1)}℃</span></div>
+  <div class="pp-per">${s.periods}</div></div>`; }
+function pop30(s){ return `<div class="pp"><div class="pp-name">${s.name}</div><span class="pp-tag">${s.sd} · ${s.sea} · ${s.org||''}</span>
+  <div class="pp-big" style="color:${COLOR['30']}">${s.total}<small>일 (30℃↑ 총일수)</small></div>
+  <div class="pp-row"><span>최장 연속</span><span>${s.maxrun}일</span></div>
+  <div class="pp-row"><span>최초 ~ 마지막 도달</span><span>${s.first} ~ ${s.last}</span></div>
+  <div class="pp-row"><span>최고수온</span><span>${s.tmax.toFixed(1)}℃ (${s.tmaxd})</span></div>
+  <div class="pp-per">${s.periods}</div></div>`; }
+const groups={'28':L.layerGroup(),'30':L.layerGroup()}, markers={'28':{},'30':{}};
+DATA.s28.forEach(s=>{ const m=L.marker([s.lat,s.lon],{icon:icon(COLOR['28']),zIndexOffset:s.maxrun*10}).bindPopup(pop28(s),{className:'custom-popup'}).bindTooltip(s.name,{direction:'top',offset:[0,-8]}); m.addTo(groups['28']); markers['28'][s.code]=m; });
+DATA.s30.forEach(s=>{ const m=L.marker([s.lat,s.lon],{icon:icon(COLOR['30']),zIndexOffset:s.total*10}).bindPopup(pop30(s),{className:'custom-popup'}).bindTooltip(s.name,{direction:'top',offset:[0,-8]}); m.addTo(groups['30']); markers['30'][s.code]=m; });
+function bySido(arr){ const c={}; arr.forEach(s=>c[s.sd]=(c[s.sd]||0)+1); return Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k} ${v}`).join(' · '); }
+let cur=null;
+function switchTab(t){
+  if(cur) map.removeLayer(groups[cur]); groups[t].addTo(map); cur=t;
+  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));
+  const arr = t==='28'? DATA.s28 : DATA.s30, c=COLOR[t];
+  document.getElementById('stat').innerHTML = t==='28'
+    ? `<div class="lbl">일평균 28℃ 이상 5일 이상 지속</div><div class="big" style="color:${c}">${arr.length}개소</div><div class="lbl">${bySido(arr)}</div>`
+    : `<div class="lbl">일평균 30℃ 이상 하루라도 도달</div><div class="big" style="color:${c}">${arr.length}개소</div><div class="lbl">${bySido(arr)}</div>`;
+  document.getElementById('legend').innerHTML = `<h4>범례</h4><div class="legend-row"><span class="dot" style="background:${c}"></span>${t==='28'?'28℃ 이상 5일 이상 지속 지점':'30℃ 이상 도달 지점'}</div>`;
+  const sorted=[...arr].sort((a,b)=> t==='28'? (b.maxrun-a.maxrun||b.total-a.total) : (b.total-a.total||b.maxrun-a.maxrun));
+  document.getElementById('list-title').textContent = t==='28'? '최장 연속일수 순' : '30℃ 이상 총일수 순';
+  document.getElementById('list-body').innerHTML = sorted.map(s=>`<button class="item" onclick="focusSt('${t}','${s.code}')"><span><b>${s.name}</b> <span style="color:#6b8fa8">${s.sd}</span></span><span class="d" style="color:${c}">${t==='28'? s.maxrun+'일':s.total+'일 (연속 '+s.maxrun+')'}</span></button>`).join('');
+}
+function focusSt(t,code){ const m=markers[t][code]; map.setView(m.getLatLng(),Math.max(map.getZoom(),10)); m.openPopup(); }
+switchTab('28');
+</script>
+<script>
+const FARM_OFFSET = {lat:-0.0023963963963963965, lng:0.002600511929058334};
+const FARM_CATEGORY_META = {
+  fish: {label:'어류', color:'#2e86de'},
+  shellfish: {label:'패류', color:'#e67e22'},
+  seaweed: {label:'해조류', color:'#27ae60'},
+  mixed: {label:'복합/기타', color:'#8e44ad'}
+};
+let farmModeActive=false, farmLayer=null, farmRenderer=null, farmGpsWatchId=null, farmGpsState=null;
+function farmEscape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
+function farmFormatDate(ymd) {
+  if (!ymd || String(ymd).length !== 8) return ymd || '-';
+  const s = String(ymd);
+  return `${s.slice(0,4)}.${s.slice(4,6)}.${s.slice(6,8)}`;
+}
+
+function farmPopupHtml(properties) {
+  const p = properties || {};
+  const meta = FARM_CATEGORY_META[p.cat] || FARM_CATEGORY_META.mixed;
+  return `<div class="farm-popup-card">
+    <div class="farm-popup-tag" style="background:${meta.color}">${meta.label}</div>
+    <div class="farm-popup-title">${farmEscape(p.lcns_no || '(면허번호 미상)')}</div>
+    <div class="farm-popup-row"><b>양식물:</b> ${farmEscape(p.farm_knd || '-')}</div>
+    <div class="farm-popup-row"><b>어업종류:</b> ${farmEscape(p.fids_knd || '-')}${p.fids_mthd ? ' / ' + farmEscape(p.fids_mthd) : ''}</div>
+    <div class="farm-popup-row"><b>면적:</b> ${farmEscape(p.area ?? '-')} ha</div>
+    <div class="farm-popup-row"><b>주소:</b> ${farmEscape(p.addr || '-')} (${farmEscape(p.sgg_nm || '-')})</div>
+    <div class="farm-popup-row"><b>면허기간:</b> ${farmFormatDate(p.lcns_bgng)} ~ ${farmFormatDate(p.lcns_end)}</div>
+  </div>`;
+}
+
+function ensureFarmLayer() {
+  const farms = window.AQUACULTURE_FARMS_GEOJSON;
+  if (!map || !farms || !Array.isArray(farms.features)) {
+    window.alert('양식장 데이터를 불러오지 못했습니다. aquaculture_farms.js 파일이 수온 HTML과 같은 폴더에 있는지 확인해주세요.');
+    return false;
+  }
+  if (farmLayer) return true;
+
+  const pane = map.getPane('farm-pane') || map.createPane('farm-pane');
+  pane.style.zIndex = '650';
+  pane.style.pointerEvents = 'auto';
+  const renderer = L.canvas({pane:'farm-pane', padding:0.3});
+  farmRenderer = renderer;
+  farmLayer = L.geoJSON(farms, {
+    pane: 'farm-pane',
+    renderer: renderer,
+    coordsToLatLng: c => L.latLng(c[1] + FARM_OFFSET.lat, c[0] + FARM_OFFSET.lng),
+    style: feature => {
+      const meta = FARM_CATEGORY_META[(feature.properties || {}).cat] || FARM_CATEGORY_META.mixed;
+      return {color:meta.color, weight:1.2, fillColor:meta.color, fillOpacity:0.42, renderer:renderer};
+    },
+    onEachFeature: (feature, layer) => {
+      layer.bindPopup(farmPopupHtml(feature.properties), {className:'farm-popup', maxWidth:290});
+      layer.on('mouseover', () => layer.setStyle({weight:3, fillOpacity:0.72}));
+      layer.on('mouseout', () => farmLayer && farmLayer.resetStyle(layer));
+    }
+  }).addTo(map);
+  return true;
+}
+
+function clearFarmLayer() {
+  if (farmLayer && map) map.removeLayer(farmLayer);
+  if (farmRenderer && map) map.removeLayer(farmRenderer);
+  const pane = map?.getPane('farm-pane');
+  if (pane) {
+    pane.replaceChildren();
+    pane.style.pointerEvents = 'none';
+  }
+  farmLayer = null;
+  farmRenderer = null;
+}
+
+function closeFarmSearch() {
+  const results = document.getElementById('farm-search-results');
+  if (results) { results.innerHTML = ''; results.classList.remove('show'); }
+}
+
+function selectFarmFeature(feature) {
+  if (!farmLayer || !map) return;
+  let targetLayer = null;
+  farmLayer.eachLayer(layer => { if (layer.feature === feature) targetLayer = layer; });
+  if (!targetLayer) return;
+  const bounds = targetLayer.getBounds();
+  if (bounds.isValid()) map.fitBounds(bounds, {maxZoom:14, padding:[28,28]});
+  targetLayer.bringToFront();
+  window.setTimeout(() => targetLayer.openPopup(), 250);
+}
+
+function searchFarms() {
+  const input = document.getElementById('farm-search-input');
+  const results = document.getElementById('farm-search-results');
+  const farms = window.AQUACULTURE_FARMS_GEOJSON;
+  if (!input || !results || !farms) return;
+  const query = input.value.trim().toLowerCase().replace(/\s+/g, '');
+  closeFarmSearch();
+  if (!query) return;
+  const matches = farms.features.filter(feature => {
+    const no = String((feature.properties || {}).lcns_no || '').trim().toLowerCase().replace(/\s+/g, '');
+    return no.includes(query);
+  });
+  results.classList.add('show');
+  if (!matches.length) {
+    results.innerHTML = '<div class="farm-search-empty">해당 양식번호를 찾을 수 없습니다.</div>';
+    return;
+  }
+  const shown = matches.slice(0, 50);
+  const note = matches.length > shown.length ? ` · 처음 ${shown.length}건 표시` : '';
+  results.innerHTML = `<div class="farm-search-count">검색결과 ${matches.length}건${note}</div>` + shown.map((feature, index) => {
+    const p = feature.properties || {};
+    return `<button class="farm-search-item" type="button" data-farm-index="${index}"><strong>${farmEscape(p.lcns_no || '(면허번호 미상)')}</strong><span>${farmEscape(p.farm_knd || '-')} · ${farmEscape(p.addr || p.sgg_nm || '-')}</span></button>`;
+  }).join('');
+  results.querySelectorAll('.farm-search-item').forEach(item => {
+    item.addEventListener('click', () => { selectFarmFeature(shown[Number(item.dataset.farmIndex)]); closeFarmSearch(); });
+  });
+}
+
+function stopFarmGps() {
+  if (farmGpsWatchId !== null) navigator.geolocation.clearWatch(farmGpsWatchId);
+  farmGpsWatchId = null;
+  if (farmGpsState && map) {
+    map.removeLayer(farmGpsState.marker);
+    map.removeLayer(farmGpsState.circle);
+  }
+  farmGpsState = null;
+  document.getElementById('farm-gps')?.classList.remove('active');
+}
+
+function toggleFarmGps() {
+  const button = document.getElementById('farm-gps');
+  if (!map || !button) return;
+  if (farmGpsWatchId !== null) { stopFarmGps(); return; }
+  if (!navigator.geolocation) { window.alert('이 브라우저에서는 위치 정보 기능을 지원하지 않습니다.'); return; }
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') { window.alert('위치 정보는 보안 연결(https)에서만 사용할 수 있습니다.'); return; }
+  const pane = map.getPane('farm-gps-pane') || map.createPane('farm-gps-pane');
+  pane.style.zIndex = '675';
+  button.classList.add('active');
+  farmGpsWatchId = navigator.geolocation.watchPosition(
+    position => {
+      const {latitude, longitude, accuracy} = position.coords;
+      if (!farmGpsState) {
+        const marker = L.circleMarker([latitude, longitude], {radius:8, weight:3, color:'#fff', fillColor:'#4a9fd8', fillOpacity:1, pane:'farm-gps-pane'}).addTo(map);
+        const circle = L.circle([latitude, longitude], {radius:accuracy, color:'#4a9fd8', weight:1, fillColor:'#4a9fd8', fillOpacity:0.14, pane:'farm-gps-pane'}).addTo(map);
+        farmGpsState = {marker, circle};
+        map.setView([latitude, longitude], Math.max(map.getZoom(), 14));
+      } else {
+        farmGpsState.marker.setLatLng([latitude, longitude]);
+        farmGpsState.circle.setLatLng([latitude, longitude]).setRadius(accuracy);
+      }
+    },
+    () => { window.alert('현재 위치를 가져올 수 없습니다. 브라우저의 위치 권한을 확인해주세요.'); stopFarmGps(); },
+    {enableHighAccuracy:true, timeout:12000, maximumAge:5000}
+  );
+}
+
+function setFarmMode(active){
+  if (active && !ensureFarmLayer()) return;
+  farmModeActive = active;
+  const t=document.getElementById('farm-toggle');
+  t.classList.toggle('active', active); t.setAttribute('aria-pressed', String(active));
+  document.getElementById('farm-search').classList.toggle('visible', active);
+  document.getElementById('farm-gps').classList.toggle('visible', active);
+  if (!active) { clearFarmLayer(); closeFarmSearch(); stopFarmGps(); }
+}
+document.getElementById('farm-toggle').addEventListener('click',()=>setFarmMode(!farmModeActive));
+document.getElementById('farm-search-button').addEventListener('click',searchFarms);
+document.getElementById('farm-search-input').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); searchFarms(); } });
+document.getElementById('farm-gps').addEventListener('click',toggleFarmGps);
+(function(){
+  const btn=document.getElementById('side-btn'), mobile=matchMedia('(max-width:700px)');
+  const set=closed=>{ document.body.classList.toggle('side-closed',closed); btn.setAttribute('aria-expanded',String(!closed)); };
+  btn.addEventListener('click',()=>set(!document.body.classList.contains('side-closed')));
+  document.getElementById('side-dim').addEventListener('click',()=>set(true));
+  document.getElementById('side').addEventListener('click',e=>{ if(mobile.matches && e.target.closest('.tab-btn,.item')) set(true); });
+  mobile.addEventListener('change',()=>set(mobile.matches));
+  set(mobile.matches);
+})();
+</script>
+</body>
+</html>
