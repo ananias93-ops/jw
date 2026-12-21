@@ -1,0 +1,33 @@
+# 수온 대시보드 매시간 자동 갱신
+# 매시 17분(한국 시간)에 water_temp_auto.py 를 실행해 index.html 과 stations.json 을 새로 올립니다.
+# 업로드에는 저장소 Secrets 의 GH_TOKEN(개인 토큰)을 씁니다. 그래야 GitHub Pages 가 새 화면을 다시 배포합니다.
+name: 수온 대시보드 매시간 갱신
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: water-temp-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 필요한 프로그램 설치
+        run: pip install requests openpyxl
+
+      - name: 수온 수집 및 대시보드 업로드
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TZ: Asia/Seoul
+        run: python water_temp_auto.py
