@@ -1,0 +1,3203 @@
+"""
+NIFS 전국 수온 관측소 데이터 수집기 및 피해현황 자동 갱신 통합 마스터 스크립트
+- 탭1: 금일수온 (00~13시 평균, 24°C 이상 관측소 마커 표시)
+- 탭2: 최근관측온도 (최근 수신 관측 시각 기준 수온 마커 표시)
+- 탭3: 피해현황 및 특보 대시보드
+      • 1행: [좌] 2026 특보 발표 현황(해역도) + [우] 위기경보 추이(현재 상태 하이라이트)
+      • 2행: 2026 일자별 누계 추이 콤보 차트 + 지역별·품종별 스택 차트
+      • 3행: 역대 고수온 피해 통계 + 역대 저수온 피해 통계 (축 색상 일치화)
+- 우측 상단 [저수온|고수온] 토글 (기본: 저수온): 마커 색·범례·통계·피해현황 1~2행이 모드에 따라 전환
+  · 저수온 마커: 8~7℃ 옅은 파랑 / 7~5℃ 중간 파랑 / 5℃ 이하 짙은 파랑
+- 기능:
+  1. .py 동일 폴더 및 바탕화면 폴더의 HWPX 보고서/사진 자동 감지 및 캐싱
+  2. 엑셀 보고서(.xlsx) 및 대시보드 웹페이지(.html) 동시 생성
+  3. GitHub Pages 자동 업로드 및 배포
+  4. GitHub Actions(서버)에서 매시간 자동 실행 가능
+     - 서버에는 HWPX 보고서가 없으므로, 지금 게시된 대시보드에서 피해현황 숫자와 특보 해역도를 가져와 그대로 이어 씀
+     - 컴퓨터에서 HWPX 보고서로 실행해 대시보드를 올리면, 다음 서버 실행부터 그 새 피해현황을 이어 씀
+"""
+
+import os
+import requests
+import time
+import json
+import glob
+import base64
+import zipfile
+import xml.etree.ElementTree as ET
+import re
+import math
+import sys
+import hashlib
+from datetime import date, datetime, timedelta
+from collections import defaultdict
+
+try:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    HAS_EXCEL = True
+except ImportError:
+    HAS_EXCEL = False
+    print("※ openpyxl 미설치 — 엑셀 저장 불가. pip install openpyxl 으로 설치하세요.")
+
+# ── 1. 기본 경로 및 수온 API 설정 ──────────────────────────
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_URL   = "https://www.nifs.go.kr/risa/risa/risaA"
+DELAY      = 0.3
+_today     = date.today()
+TODAY      = _today.isoformat()
+YESTERDAY  = (_today - timedelta(days=1)).isoformat()
+AVG_TIME_FROM = "0000"
+AVG_TIME_TO   = "1315"
+
+# ── HWPX 보고서 및 데이터 캐시 설정 ──────────────────────
+HWPX_REPORTS_DIR = r"C:\Users\anani\Desktop\고수온상황 및 일일전망"
+CACHE_FILE_PATH  = os.path.join(SCRIPT_DIR, "damage_history_cache.json")
+
+# ── 관측 데이터(일자별) 캐시 설정 ─────────────────────────
+# 이미 지나간 날짜(어제, 2일전 등)의 데이터는 다시 조회해도 값이 바뀌지 않으므로
+# 파일로 저장해두고, 다음 실행부터는 API 재요청 없이 캐시에서 읽어온다.
+OBS_CACHE_DIR = os.path.join(SCRIPT_DIR, "obs_cache")
+TWO_DAYS_AGO  = (_today - timedelta(days=2)).isoformat()
+
+
+def _obs_cache_path(obs_date: str) -> str:
+    return os.path.join(OBS_CACHE_DIR, f"obs_{obs_date}.json")
+
+
+def load_obs_cache(obs_date: str) -> dict | None:
+    """해당 날짜의 캐시 파일이 있으면 {관측소코드: [레코드...]} 형태로 반환, 없으면 None."""
+    path = _obs_cache_path(obs_date)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def save_obs_cache(obs_date: str, data_by_station: dict) -> None:
+    """오늘이 아닌(이미 확정된) 날짜의 관측 데이터를 캐시 파일로 저장."""
+    os.makedirs(OBS_CACHE_DIR, exist_ok=True)
+    path = _obs_cache_path(obs_date)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data_by_station, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[!!] 관측 데이터 캐시 저장 실패({obs_date}): {e}")
+
+# HWPX 및 이미지 탐색 경로 (.py 폴더 최우선)
+SEARCH_DIRS = [SCRIPT_DIR]
+if os.path.exists(HWPX_REPORTS_DIR) and os.path.abspath(HWPX_REPORTS_DIR) != SCRIPT_DIR:
+    SEARCH_DIRS.append(HWPX_REPORTS_DIR)
+
+# ── GitHub 자동 업로드 설정 ───────────────────────────
+# 토큰은 코드에 적지 않습니다 (공개 저장소에 올라가면 바로 유출됨).
+#  - GitHub 서버(Actions): 저장소 Secrets의 GH_TOKEN 값을 사용
+#  - 내 컴퓨터: 이 .py 파일과 같은 폴더의 github_token.txt 파일에 토큰 한 줄만 적어 두면 사용
+IN_CI = os.environ.get("GITHUB_ACTIONS") == "true"
+
+def _read_github_token() -> str:
+    t = os.environ.get("GH_TOKEN", "").strip()
+    if t:
+        return t
+    p = os.path.join(SCRIPT_DIR, "github_token.txt")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
+
+GITHUB_TOKEN  = _read_github_token()
+GITHUB_USER   = "ananias93-ops"
+GITHUB_REPO   = "jw"
+GITHUB_BRANCH = "main"
+FARMS_ASSET_FILENAME = "aquaculture_farms.js"  # 양식장 원본 스냅샷: 별도 갱신 전까지 유지
+
+# ── 백색지도(브이월드) 설정 ───────────────────────────
+# 국토교통부 산하 국토지리정보플랫폼 브이월드(V-World)의 오픈 API 키.
+# 1) https://www.vworld.kr 회원가입 → 오픈API → 인증키 발급 (무료)
+# 2) 신청 시 "서비스 URL(도메인)"에 이 대시보드가 올라갈 GitHub Pages 주소
+#    (예: https://ananias93-ops.github.io) 를 등록해야 정상 작동합니다.
+# 3) 발급받은 키를 아래에 붙여넣으면 지도 왼쪽 상단 스위치로 흑백 지도를 전환할 수 있습니다.
+VWORLD_API_KEY = "157B3208-B2B2-3F62-91D0-A3C82B0ACF1F"
+
+HEADERS = {
+    "Content-Type": "application/x-www-form-urlencoded",
+    "Referer": "https://www.nifs.go.kr/risa/risa/risaA/actionRisaInfo.do",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+}
+
+# ── 관측소 좌표 테이블 ────────────────────────────────
+STATION_COORDS: dict = {
+    "강릉": (37.799, 128.9492), "거제 가배": (34.7851, 128.5664), "거제 일운": (34.8038, 128.7094),
+    "고성 가진": (38.3681, 128.5239), "고흥 소록도": (34.5049, 127.1228), "구룡포 하정": (35.9607, 129.5497),
+    "군산 신시도": (35.8168, 126.4422), "기장": (35.187, 129.227), "남해 강진": (34.8746, 127.9522),
+    "남해 미조": (34.7255, 128.0497), "목포": (34.7892, 126.3653), "백령도": (37.9505, 124.7295),
+    "삼척": (37.3023, 129.3127), "서산 지곡": (36.8935, 126.3524), "서산 창리": (36.6163, 126.3717),
+    "서제주": (33.3104, 126.164), "양양": (38.0808, 128.6998), "여수 신월": (34.687, 127.708),
+    "영덕": (36.5737, 129.437), "완도 감목": (34.342, 127.0101), "완도 금일": (34.3786, 127.0654),
+    "완도 노화도": (34.2214, 126.5414), "완도 일정": (34.3674, 126.9941), "완도 청산": (34.1698, 126.8547),
+    "태안 고남": (36.4158, 126.4333), "통영 비산도": (34.8082, 128.4951), "통영 사량": (34.8022, 128.2463),
+    "통영 수월": (34.8222, 128.345), "통영 영운": (34.7904, 128.4293), "통영 풍화": (34.8348, 128.3353),
+    "통영 학림": (34.7498, 128.4151), "해남 임하": (34.6069, 126.2672), "나곡": (37.1191, 129.3958),
+    "덕천": (37.1, 129.4041), "온양": (37.0194, 129.425), "고리": (35.3186, 129.3147),
+    "진하": (35.3847, 129.368), "기장(한수원)": (35.1825, 129.2352), "거제 해금강": (34.7358, 128.6908),
+    "고흥 부아도": (34.3753, 127.1786), "남해 상주": (34.6964, 127.9925), "여수 금오도": (34.5667, 127.7767),
+    "제주 가파도": (33.1626, 126.2639), "제주 김녕": (33.5817, 126.7636), "제주 신산": (33.3778, 126.9058),
+    "제주 영락": (33.2386, 126.1947), "제주 용담": (33.5253, 126.4939), "제주 우도": (33.5222, 126.967),
+    "제주 중문": (33.2254, 126.3928), "제주 협재": (33.4005, 126.2091), "진도 불무도": (34.3178, 126.1742),
+    "진도 조도": (34.2872, 126.1153), "진해 잠도": (35.058, 128.6808), "추자도": (33.9731, 126.2783),
+    "통영 두미도": (34.71, 128.1492), "통영 연화도": (34.6733, 128.3653), "통영 한산도": (34.7056, 128.4961),
+    "부산 다대포": (35.0224, 128.9561), "부산 장안": (35.2958, 129.2883), "울산 간절곶": (35.3667, 129.375),
+    "울진 후포": (36.7192, 129.4881), "포항 월포": (36.2169, 129.4017), "군산 비안도": (35.7404, 126.3523),
+    "군산 횡경도": (35.8881, 126.4256), "보령 삽시도": (36.3714, 126.3383), "부안 변산": (35.6592, 126.4592),
+    "부안 위도": (35.6584, 126.261), "서천 마량": (36.1669, 126.3328), "영광 낙월": (35.2006, 126.2103),
+    "영광 안마도": (35.4358, 126.1764), "인천 이작도": (37.1649, 126.2065), "인천 자월도": (37.3044, 126.1581),
+    "인천 장봉도": (37.4906, 126.3536), "진도 불도": (34.4425, 126.0569), "태안 내포": (36.4672, 126.4394),
+    "태안 신진도": (36.605, 126.1261), "태안 안면도": (36.5369, 126.2981), "태안 대야도": (36.4808, 126.4202),
+    "태안 파도리": (36.7123, 126.147), "보령 소도": (36.3969, 126.4328), "완도 가교": (34.4347, 126.8083),
+    "완도 동백": (34.3275, 127.035), "완도 망남": (34.3013, 126.768), "완도 백도": (34.1636, 126.6269),
+    "완도 사동": (34.3373, 127.0837), "완도 대창": (34.3825, 126.7364), "사천 월등1": (34.97, 128.0011),
+    "사천 월등2": (34.9656, 128.0002), "사천 비토1": (34.965, 127.9961), "사천 비토3": (34.9641, 127.9956),
+    "사천 비토2": (34.964, 127.9965), "통영 욕지": (34.6365, 128.275), "통영 함박": (34.841, 128.343),
+    "통영 모상": (34.8232, 128.3565), "통영 해란": (34.8137, 128.3688), "통영 곤리": (34.785, 128.3719),
+    "통영 삼덕3": (34.793, 128.3726), "통영 삼덕2": (34.7901, 128.3819), "통영 삼덕1": (34.7848, 128.388),
+    "통영 저림": (34.7512, 128.4051), "통영 동좌": (34.7974, 128.5118), "통영 좌도": (34.8013, 128.5103),
+    "통영 저림3": (34.7498, 128.4178), "통영 저림2": (34.7512, 128.4178), "통영 연곡": (34.7385, 128.3966),
+    "통영 달아": (34.7696, 128.3951), "통영 삼덕4": (34.8026, 128.3738), "통영 오비": (34.8167, 128.3614),
+    "통영 장구도": (34.8742, 128.351), "거제 가배2": (34.7694, 128.5519), "거제 저구": (34.7271, 128.5906),
+    "거제 가배3": (34.7656, 128.5567), "거제 가배4": (34.7729, 128.5514), "거제 구도": (34.7858, 128.5335),
+    "거제 복섬": (34.8081, 128.5118), "남해 설천": (34.936, 127.8608), "남해 창선": (34.8972, 128.0403),
+    "해남 화산": (34.4235, 126.4216), "강진 마량": (34.4439, 126.8125), "강진 사초": (34.459908, 126.76908),
+    "고흥 금산": (34.45258, 127.097), "고흥 남열": (34.571285, 127.46555), "고흥 동촌": (34.43298, 127.22576),
+    "고흥 발포": (34.44157, 127.37014), "고흥 시산": (34.385, 127.2768), "고흥 신촌": (34.473755, 127.1017),
+    "고흥 연소": (34.43651, 127.11808), "고흥 염포": (34.427094, 127.48958), "고흥 영남": (34.634468, 127.49454),
+    "고흥 월하": (34.687668, 127.23173), "고흥 익금": (34.496323, 127.39597), "고흥 지죽": (34.441685, 127.29616),
+    "고흥 화도": (34.502983, 127.146095), "목포 외달": (34.77523, 126.29895), "무안 도리포": (35.154137, 126.34794),
+    "무안 서북": (35.152016, 126.27908), "무안 성내": (34.914722, 126.34817), "보성 동율": (34.6618, 127.0993),
+    "보성 해평": (34.72887, 127.22212), "신안 다물도": (34.734608, 125.44935), "신안 다수": (34.59274, 126.14085),
+    "신안 대리": (34.6035, 126.0567), "신안 마리": (34.688545, 125.40743), "신안 반월": (34.692055, 126.0926),
+    "신안 사리": (34.6406, 125.4225), "신안 소신": (34.692, 126.0198), "신안 송공": (34.841896, 126.230415),
+    "신안 안좌": (34.698437, 126.158966), "신안 어의": (35.1151, 126.1926), "신안 읍동": (34.762318, 126.131996),
+    "신안 장산": (34.6677, 126.16908), "신안 하의": (34.6398, 126.0239), "신안 흑산": (34.6625, 125.3946),
+    "여수 군내": (34.617943, 127.71232), "여수 나발": (34.57307, 127.73699), "여수 나진": (34.703186, 127.62541),
+    "여수 대율": (34.609753, 127.794365), "여수 덕촌": (34.032036, 127.30178), "여수 돌산": (34.72362, 127.73814),
+    "여수 동두": (34.6188, 127.6496), "여수 백야": (34.624817, 127.63411), "여수 송고": (34.547443, 127.72363),
+    "여수 신월2": (34.718952, 127.71381), "여수 여자": (34.749435, 127.51497), "여수 월호": (34.57388, 127.72588),
+    "여수 중앙": (34.672222, 127.787994), "여수 항대": (34.647552, 127.6863), "여수 화산": (34.577194, 127.68967),
+    "여수 화태": (34.5927, 127.7269), "완도 가학": (34.440197, 127.01102), "완도 고마": (34.408993, 126.7147),
+    "완도 군외": (34.39063, 126.64401), "완도 내리": (34.1895, 126.5248), "완도 당목": (34.381683, 126.94849),
+    "완도 당인": (34.315613, 126.65128), "완도 덕동": (34.386787, 126.8637), "완도 동촌": (34.31277, 126.86956),
+    "완도 모동": (34.197712, 126.77613), "완도 미라": (34.151653, 126.67209), "완도 방축": (34.168114, 126.483),
+    "완도 송곡": (34.33734, 126.77633), "완도 신흥": (34.189964, 126.91618), "완도 양지": (34.30169, 126.85975),
+    "완도 예송": (34.143414, 126.57915), "완도 중도": (34.28985, 126.73879), "완도 회룡": (34.364594, 126.79556),
+    "장흥 내저": (34.435463, 126.86277), "장흥 노력": (34.45892, 126.96955), "장흥 사촌": (34.58817, 127.0272),
+    "장흥 이진목": (34.428795, 126.927826), "진도 가사": (34.489338, 126.0671), "진도 금갑": (34.383602, 126.27543),
+    "진도 도목": (34.4019, 126.315), "진도 모도": (34.39815, 126.358955), "진도 신전": (34.267807, 126.07843),
+    "진도 옥도": (34.3418, 126.02297), "진도 회동": (34.399124, 126.40348), "함평 석두": (35.082153, 126.41558),
+    "해남 궁항": (34.630554, 126.26237), "해남 남성": (34.31732, 126.610725), "해남 문내": (34.590206, 126.292015),
+    "해남 북일": (34.43936, 126.73434), "해남 삼정": (34.560192, 126.34117), "해남 상마": (34.468678, 126.40344),
+    "해남 송지": (34.31599, 126.58411), "해남 송호": (34.3214, 126.508), "해남 어란": (34.350025, 126.462715),
+    "해남 옥동": (34.5614, 126.3548), "해남 학가": (34.404167, 126.48045), "해남 황산": (34.54145, 126.3752),
+}
+
+EAST_NAMES  = ["강릉","삼척","양양","영덕","나곡","덕천","온양","기장","울산","울진","진하","포항","고리","고성 가진","구룡포"]
+WEST_NAMES  = ["군산","보령","부안","서산","서천","태안","인천","백령","영광","목포 외달"]
+SOUTH_NAMES = ["여수","통영","거제","고흥","완도","진도","해남","신안","장흥","보성","사천","남해","제주","추자","진해","부산","기장","무안","목포","함평"]
+
+def guess_sea(nm: str) -> str:
+    for n in EAST_NAMES:
+        if nm.startswith(n): return "동해"
+    for n in WEST_NAMES:
+        if n in nm: return "서해"
+    for n in SOUTH_NAMES:
+        if nm.startswith(n): return "남해"
+    return "기타"
+
+def get_stations(session: requests.Session) -> list[dict]:
+    url = f"{BASE_URL}/getRisaStationCode.do"
+    resp = session.post(url, data={"obsrvnGroupNm": "", "useY": "T"}, headers=HEADERS, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    return data.get("retList") or data.get("list") or (data if isinstance(data, list) else [])
+
+def get_obs(session: requests.Session, cd: str, obs_from: str, obs_to: str | None = None,
+            time_from: str = "0000", time_to: str = "2330") -> list[dict]:
+    """obs_from~obs_to 날짜 범위의 관측 기록을 한 번에 조회 (obs_to 생략 시 obs_from 하루치)."""
+    url = f"{BASE_URL}/searchRisaInfoList.do"
+    payload = {
+        "obsrvnGroupNm":  "", "obsvtrCd": cd, "ord": "1", "ordType": "A",
+        "obsFrom": obs_from, "obsTo": obs_to or obs_from, "rst-sel": "on",
+        "obsTimeFrom": time_from, "obsTimeTo": time_to, "obsTimeDefault": "N",
+    }
+    try:
+        resp = session.post(url, data=payload, headers=HEADERS, timeout=15)
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("retList") or data.get("list") or (data if isinstance(data, list) else [])
+    except Exception:
+        return []
+
+def avg_temp(recs: list[dict], temp_key: str | None) -> float | None:
+    temps = [extract_temp(r, temp_key) for r in recs]
+    temps = [t for t in temps if t is not None]
+    return round(sum(temps) / len(temps), 1) if temps else None
+
+def extract_temp(record: dict, temp_key: str | None) -> float | None:
+    """레코드에서 수온 1개를 꺼낸다.
+    - 수온 칸(temp_key, 예: 표층 wtrTempS)이 있으면 그 값만 쓴다. 빈칸이면 None (그 시각은 계산에서 빠짐).
+    - 이전 버전은 빈칸일 때 다른 숫자 칸을 찾아 읽어서, 표층 수심 칸(sfclyrDpwt = 5m)을
+      수온 5.0°C로 잘못 읽는 문제가 있었다. 이제 수심·좌표 등 다른 숫자 칸은 절대 읽지 않는다."""
+    def _val(v):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if -5 < f < 45 else None
+    if temp_key and temp_key in record:
+        return _val(record[temp_key])
+    # 수온 칸 이름을 아직 모를 때만: 이름에 '수온'/'temp'가 들어간 칸만 본다 (수심 dpwt·depth 제외)
+    for k, v in record.items():
+        kl = k.lower()
+        if ("수온" in k or "temp" in kl) and "dpwt" not in kl and "depth" not in kl:
+            f = _val(v)
+            if f is not None:
+                return f
+    return None
+
+def extract_time(record: dict, time_key: str | None) -> str:
+    keys = [time_key] if time_key else []
+    keys += [k for k in record if any(x in k.lower() for x in ["obsdt","obstime","일시","time","dt","date"])]
+    for k in keys:
+        if k and k in record:
+            s = str(record[k] or "")
+            digits = "".join(c for c in s if c.isdigit())
+            if len(digits) >= 12: return f"{digits[8:10]}:{digits[10:12]}"
+            if len(digits) == 4: return f"{digits[:2]}:{digits[2:]}"
+    return "—"
+
+def extract_date(record: dict, time_key: str | None) -> str:
+    """레코드에서 'YYYY-MM-DD' 형태의 날짜만 추출 (날짜 범위 응답을 날짜별로 나눌 때 사용)."""
+    keys = [time_key] if time_key else []
+    keys += [k for k in record if any(x in k.lower() for x in ["obsdt","obstime","일시","time","dt","date"])]
+    for k in keys:
+        if k and k in record:
+            s = str(record[k] or "")
+            digits = "".join(c for c in s if c.isdigit())
+            if len(digits) >= 8: return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return ""
+
+def collect() -> list[dict]:
+    session = requests.Session()
+    session.verify = False
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+    print(f"\n{'='*60}\n  NIFS 전국 수온 관측소 데이터 수집기\n{'='*60}\n")
+    try:
+        stations = get_stations(session)
+    except Exception as e:
+        print(f"[오류] 관측소 목록 조회 실패: {e}")
+        return []
+
+    results = []
+    temp_key = None
+    time_key = None
+
+    now_hhmm = datetime.now().strftime("%H%M")
+    AVG_TIME_TO_HHMM = f"{AVG_TIME_TO[:2]}:{AVG_TIME_TO[2:]}"
+
+    # ── 캐시 확인: 어제·2일전 데이터가 이미 있으면 API에서 다시 받지 않는다 ──
+    cache_yesterday = load_obs_cache(YESTERDAY)
+    cache_2days_ago  = load_obs_cache(TWO_DAYS_AGO)
+
+    # 아직 캐시가 없는 가장 오래된 날짜부터 오늘까지 한 번에 요청 (오늘은 항상 새로 받음)
+    if cache_2days_ago is None:
+        fetch_from = TWO_DAYS_AGO
+    elif cache_yesterday is None:
+        fetch_from = YESTERDAY
+    else:
+        fetch_from = TODAY
+    print(f"  캐시 확인 완료 — API 요청 범위: {fetch_from} ~ {TODAY} (관측소당 1회)")
+    if cache_yesterday is not None:
+        print(f"    · 어제({YESTERDAY}) 데이터는 캐시 사용")
+    if cache_2days_ago is not None:
+        print(f"    · 2일전({TWO_DAYS_AGO}) 데이터는 캐시 사용")
+
+    new_yesterday_cache: dict = {} if cache_yesterday is None else None
+    new_2days_cache: dict = {} if cache_2days_ago is None else None
+
+    for i, st in enumerate(stations, 1):
+        cd = st.get("obsvtrCd", "")
+        nm = st.get("obsvtrKornNm") or st.get("obsvtrNm") or cd
+        sea = guess_sea(nm)
+
+        pct = int(i / len(stations) * 100)
+        bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
+        print(f"\r  [{bar}] {pct:3d}%  ({i:3d}/{len(stations)})  {nm[:14]:<14}", end="", flush=True)
+
+        # 관측소당 딱 1번의 요청으로 필요한 날짜 범위를 전부 받는다
+        recs_range = get_obs(session, cd, fetch_from, TODAY, "0000", "2330")
+        time.sleep(DELAY)
+
+        all_sample = recs_range or (cache_yesterday or {}).get(cd) or (cache_2days_ago or {}).get(cd)
+        if all_sample and temp_key is None:
+            for k in all_sample[0]:
+                kl = k.lower()
+                if ("수온" in k or "temp" in kl) and "dpwt" not in kl and "depth" not in kl:
+                    temp_key = k   # 보통 wtrTempS (표층 수온)
+                    break
+        if all_sample and time_key is None:
+            for k in all_sample[0]:
+                if any(x in k.lower() for x in ["obsdt","obstime","일시","time"]):
+                    time_key = k
+                    break
+
+        # 이번에 새로 받은 레코드를 날짜별로 분리
+        recs_today, recs_yesterday_new, recs_2days_new = [], [], []
+        for r in recs_range:
+            d = extract_date(r, time_key)
+            if d == TODAY:
+                recs_today.append(r)
+            elif d == YESTERDAY:
+                recs_yesterday_new.append(r)
+            elif d == TWO_DAYS_AGO:
+                recs_2days_new.append(r)
+
+        # 어제/2일전은 캐시가 있으면 캐시를 쓰고, 없으면 이번에 새로 받은 것을 캐시 대상으로 저장
+        recs_yesterday = cache_yesterday.get(cd, []) if cache_yesterday is not None else recs_yesterday_new
+        recs_2days_ago = cache_2days_ago.get(cd, []) if cache_2days_ago is not None else recs_2days_new
+        if new_yesterday_cache is not None:
+            new_yesterday_cache[cd] = recs_yesterday_new
+        if new_2days_cache is not None:
+            new_2days_cache[cd] = recs_2days_new
+
+        recs_for_avg = [r for r in recs_today if extract_time(r, time_key) <= AVG_TIME_TO_HHMM]
+        today_avg = avg_temp(recs_for_avg, temp_key)
+        yest_avg = avg_temp(recs_yesterday, temp_key)
+        day2_avg = avg_temp(recs_2days_ago, temp_key)
+        diff_vs_yesterday = round(today_avg - yest_avg, 2) if today_avg is not None and yest_avg is not None else None
+        diff_vs_2days_ago = round(today_avg - day2_avg, 2) if today_avg is not None and day2_avg is not None else None
+
+        last_time = "—"
+        last_temp = None
+        cnt = len(recs_today)
+        if recs_today:
+            temps_today = [extract_temp(r, temp_key) for r in recs_today]
+            if any(t is not None for t in temps_today):
+                last_time = extract_time(recs_today[-1], time_key)
+                for rec in reversed(recs_today):
+                    t = extract_temp(rec, temp_key)
+                    if t is not None:
+                        last_temp = t
+                        break
+
+        results.append({
+            "관측소코드": cd, "관측소명": nm, "해역": sea,
+            "금일수온": today_avg, "전일수온": yest_avg, "전일대비": diff_vs_yesterday,
+            "2일전수온": day2_avg, "2일전대비": diff_vs_2days_ago,
+            "최근관측": last_time, "최근관측온도": last_temp, "관측건수": cnt,
+        })
+
+    print(f"\r  {'█'*20}  100%  완료!{' '*30}")
+
+    # 이번에 새로 수집한 (이미 지나간) 날짜 데이터를 캐시로 저장 — 다음 실행부터는 재요청 안 함
+    if new_yesterday_cache is not None:
+        save_obs_cache(YESTERDAY, new_yesterday_cache)
+        print(f"  💾 어제({YESTERDAY}) 데이터 캐시 저장 완료")
+    if new_2days_cache is not None:
+        save_obs_cache(TWO_DAYS_AGO, new_2days_cache)
+        print(f"  💾 2일전({TWO_DAYS_AGO}) 데이터 캐시 저장 완료")
+
+    return results
+
+def save_excel(results: list[dict], filename: str):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f"수온_{TODAY}"
+
+    HDR_FILL = PatternFill("solid", fgColor="1A56A5")
+    SEA_COLORS = {"동해": "E6F1FB", "남해": "E1F5EE", "서해": "FAEEDA", "기타": "F5F5F5"}
+    UP_FILL = PatternFill("solid", fgColor="FAECE7")
+    DOWN_FILL = PatternFill("solid", fgColor="E6F1FB")
+    WATCH_FILL = PatternFill("solid", fgColor="D6F5D6")
+    WARN_FILL = PatternFill("solid", fgColor="FFF3B0")
+    ORNG_FILL = PatternFill("solid", fgColor="FFE0B2")
+    CRIT_FILL = PatternFill("solid", fgColor="FFCCCC")
+    thin = Side(style="thin", color="CCCCCC")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    headers = ["#", "관측소명", "해역", f"금일수온(°C)\n(00~13시 평균)", f"전일대비(°C)\n(전일 00~13시 대비)", f"2일전대비(°C)\n(2일전 00~13시 대비)", "최근 관측", "관측 건수"]
+    col_widths = [5, 22, 8, 18, 18, 18, 12, 10]
+
+    for ci, (h, w) in enumerate(zip(headers, col_widths), 1):
+        cell = ws.cell(row=1, column=ci, value=h)
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.fill = HDR_FILL
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border
+        ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.row_dimensions[1].height = 36
+
+    sorted_results = sorted(results, key=lambda r: r["금일수온"] if r["금일수온"] is not None else -999, reverse=True)
+
+    for ri, r in enumerate(sorted_results, 2):
+        sea, today, diff, diff2 = r["해역"], r["금일수온"], r["전일대비"], r.get("2일전대비")
+        values = [
+            ri - 1, r["관측소명"], sea,
+            f"{today:.1f}" if today is not None else "—",
+            f"+{diff:.1f}" if diff is not None and diff >= 0 else (f"{diff:.1f}" if diff is not None else "—"),
+            f"+{diff2:.1f}" if diff2 is not None and diff2 >= 0 else (f"{diff2:.1f}" if diff2 is not None else "—"),
+            r["최근관측"], r["관측건수"] if r["관측건수"] else "—",
+        ]
+        sea_fill = PatternFill("solid", fgColor=SEA_COLORS.get(sea, "F5F5F5"))
+
+        for ci, val in enumerate(values, 1):
+            cell = ws.cell(row=ri, column=ci, value=val)
+            cell.border = border
+            cell.alignment = Alignment(horizontal="center" if ci != 2 else "left", vertical="center")
+
+            if ci == 4 and today is not None:
+                if today >= 28.0: cell.fill, cell.font = CRIT_FILL, Font(bold=True, color="CC0000")
+                elif today >= 27.0: cell.fill, cell.font = ORNG_FILL, Font(bold=True, color="B85C00")
+                elif today >= 25.0: cell.fill, cell.font = WARN_FILL, Font(bold=True, color="996600")
+                elif today >= 24.0: cell.fill, cell.font = WATCH_FILL, Font(bold=True, color="1A7A1A")
+            elif ci == 5 and diff is not None:
+                cell.fill = UP_FILL if diff > 0 else DOWN_FILL
+                cell.font = Font(bold=True, color="993C1D" if diff > 0 else "185FA5")
+            elif ci == 6 and diff2 is not None:
+                cell.fill = UP_FILL if diff2 > 0 else DOWN_FILL
+                cell.font = Font(bold=True, color="993C1D" if diff2 > 0 else "185FA5")
+            elif ci == 3:
+                cell.fill = sea_fill
+            elif ri % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="F9F9F9")
+        ws.row_dimensions[ri].height = 18
+
+    wb.save(filename)
+
+def upload_farms_asset_if_missing() -> bool:
+    """양식장 정적 스냅샷은 저장소에 없을 때만 한 번 업로드한다."""
+    asset_path = os.path.join(SCRIPT_DIR, FARMS_ASSET_FILENAME)
+    if not os.path.exists(asset_path):
+        print(f"  [!] 양식장 자산 없음: {asset_path}")
+        return False
+    if not GITHUB_TOKEN or GITHUB_TOKEN == "여기에_토큰_붙여넣기":
+        return False
+
+    api_url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/{FARMS_ASSET_FILENAME}"
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.object+json",
+    }
+    try:
+        existing = requests.get(api_url, headers=headers, timeout=20)
+        if existing.status_code == 200:
+            return True
+        if existing.status_code != 404:
+            print(f"  [!] 양식장 자산 확인 실패: HTTP {existing.status_code}")
+            return False
+    except Exception as e:
+        print(f"  [!] 양식장 자산 확인 오류: {e}")
+        return False
+
+    try:
+        with open(asset_path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("utf-8")
+        payload = {
+            "message": "양식장 정적 데이터 최초 배포",
+            "content": encoded,
+            "branch": GITHUB_BRANCH,
+        }
+        response = requests.put(api_url, headers=headers, json=payload, timeout=60)
+        if response.status_code in (200, 201):
+            return True
+        print(f"  [!] 양식장 자산 업로드 실패: HTTP {response.status_code}")
+    except Exception as e:
+        print(f"  [!] 양식장 자산 업로드 오류: {e}")
+    return False
+
+
+def upload_to_github(html_path: str) -> bool:
+    if not GITHUB_TOKEN or GITHUB_TOKEN == "여기에_토큰_붙여넣기": return False
+    api_url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/index.html"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    with open(html_path, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+    sha = None
+    try:
+        resp = requests.get(api_url, headers=headers, timeout=10)
+        if resp.status_code == 200: sha = resp.json().get("sha")
+    except Exception: pass
+
+    payload = {"message": f"대시보드 업데이트 ({TODAY} {datetime.now().strftime('%H:%M')})", "content": encoded, "branch": GITHUB_BRANCH}
+    if sha: payload["sha"] = sha
+    try:
+        resp = requests.put(api_url, headers=headers, json=payload, timeout=30)
+        return resp.status_code in (200, 201)
+    except Exception: return False
+
+def build_stations_json(results: list[dict], generated_at: str) -> str:
+    """아이폰 위젯용 요약 파일. 관측소 하나당 [코드, 이름, 해역, 금일, 전일, 2일전, 최근관측온도, 최근관측시각]."""
+    def r1(v):
+        return None if v is None else round(float(v), 1)
+    rows = []
+    for r in results:
+        today, last = r.get("금일수온"), r.get("최근관측온도")
+        if today is None and last is None:
+            continue
+        when = r.get("최근관측")
+        rows.append([str(r["관측소코드"]), r["관측소명"], r["해역"], r1(today), r1(r.get("전일수온")),
+                     r1(r.get("2일전수온")), r1(last), None if when in (None, "—") else when])
+    return json.dumps({"at": f"{TODAY}T{generated_at[:5]}", "d": rows}, ensure_ascii=False, separators=(",", ":"))
+
+def restore_from_live_dashboard() -> None:
+    """GitHub 서버 실행용: 게시된 대시보드(index.html)에서 피해현황 숫자와 특보 해역도를 꺼내
+    damage_history_cache.json / special_alert_map.jpg 로 저장한다. 이후 과정은 컴퓨터 실행과 같다."""
+    url = f"https://{GITHUB_USER}.github.io/{GITHUB_REPO}/index.html?t={int(time.time())}"
+    try:
+        h = requests.get(url, timeout=60).content.decode("utf-8")
+    except Exception as e:
+        print(f"  [!] 게시된 대시보드를 읽지 못했습니다: {e}")
+        return
+    m = re.search(r'<img src="data:image/(\w+);base64,([A-Za-z0-9+/=]+)" alt="고수온 특보 해역도">', h)
+    if m:
+        with open(os.path.join(SCRIPT_DIR, "special_alert_map.jpg"), "wb") as f:
+            f.write(base64.b64decode(m.group(2)))
+    def grab(name):
+        key = "const " + name + " = "
+        i = h.find(key)
+        if i < 0: return None
+        i += len(key); depth = 0; j = i
+        while j < len(h):
+            if h[j] == "{": depth += 1
+            elif h[j] == "}":
+                depth -= 1
+                if depth == 0: return h[i:j + 1]
+            j += 1
+        return None
+    try:
+        daily = json.loads(re.sub(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', grab("dailyData2026")))
+        trend = json.loads(grab("regionTrendData2026"))
+    except Exception as e:
+        print(f"  [!] 대시보드에서 피해현황 숫자를 읽지 못했습니다: {e}")
+        return
+    timeline = {d: {"cum_damage_eok": a, "cum_dead_fish_k": b}
+                for d, a, b in zip(daily["labels"], daily["damageEok"], daily["deadFishK"])}
+    history: dict = {}
+    for reg, t in trend.items():
+        for k, d in enumerate(t["labels"]):
+            e = history.setdefault(d, {"regions": [], "species": {}})
+            for sp, vals in t["damage"].items():
+                dm, qt = vals[k], t["qty"][sp][k]
+                if dm > 0 or qt > 0:
+                    e["species"].setdefault(sp, {})[reg] = {"damage": dm, "qty": qt}
+                    if reg not in e["regions"]: e["regions"].append(reg)
+    for e in history.values():
+        e["regions"] = _ordered_regions(e["regions"])
+    with open(CACHE_FILE_PATH, "w", encoding="utf-8") as f:
+        json.dump({"schema_version": CACHE_SCHEMA, "last_updated": "게시된 대시보드에서 복원", "basis": "총계(어류+패류+멍게)",
+                   "timeline": timeline, "region_species": {}, "region_species_history": history}, f, ensure_ascii=False, indent=2)
+    print(f"  ♻ 게시된 대시보드에서 피해현황({len(timeline)}일)과 해역도를 이어받았습니다.")
+
+def upload_bytes_if_changed(filename: str, data: bytes, message: str) -> bool:
+    """저장소의 파일과 내용이 다를 때만 올립니다 (같으면 커밋하지 않음)."""
+    if not GITHUB_TOKEN: return False
+    api_url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/{filename}"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    local_sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    sha = None
+    try:
+        resp = requests.get(api_url, headers=headers, timeout=20)
+        if resp.status_code == 200: sha = resp.json().get("sha")
+    except Exception: pass
+    if sha == local_sha:
+        return True
+    payload = {"message": message, "content": base64.b64encode(data).decode("utf-8"), "branch": GITHUB_BRANCH}
+    if sha: payload["sha"] = sha
+    try:
+        resp = requests.put(api_url, headers=headers, json=payload, timeout=60)
+        return resp.status_code in (200, 201)
+    except Exception: return False
+
+def upload_text_to_github(filename: str, text: str) -> bool:
+    """upload_to_github 와 같은 방식으로 텍스트 파일 1개를 같은 저장소에 올립니다."""
+    if not GITHUB_TOKEN or GITHUB_TOKEN == "여기에_토큰_붙여넣기": return False
+    api_url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/{filename}"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    encoded = base64.b64encode(text.encode("utf-8")).decode("utf-8")
+    sha = None
+    try:
+        resp = requests.get(api_url, headers=headers, timeout=10)
+        if resp.status_code == 200: sha = resp.json().get("sha")
+    except Exception: pass
+    payload = {"message": f"위젯 데이터 ({TODAY} {datetime.now().strftime('%H:%M')})", "content": encoded, "branch": GITHUB_BRANCH}
+    if sha: payload["sha"] = sha
+    try:
+        resp = requests.put(api_url, headers=headers, json=payload, timeout=30)
+        return resp.status_code in (200, 201)
+    except Exception: return False
+
+def _build_markers_js(hot: list[dict], field: str, fmt_diff_fn, mode: str = "high", group_var: str = "layerGroup") -> tuple[str, list[dict]]:
+    marker_lines, no_coord = [], []
+    for i, r in enumerate(hot, 1):
+        nm = r["관측소명"]
+        coords = STATION_COORDS.get(nm)
+        if coords is None:
+            no_coord.append(r)
+            continue
+        lat, lng = coords
+        t = r[field]
+        sea = r["해역"]
+
+        if mode == "low":
+            # 저수온: 청록 → 파랑 → 보라 (8~7℃ / 7~5℃ / 5℃ 이하)
+            # 바다색과 겹치지 않도록 가장 위험한 구간을 보라로 표시
+            if t <= 5.0:    bg, size, label, font_size = "#a63cff", 30, f"{t:.1f}", 9
+            elif t <= 7.0:  bg, size, label, font_size = "#2f6bff", 10, "", 0
+            elif t <= 8.0:  bg, size, label, font_size = "#3fd0e6", 10, "", 0
+            else:           bg, size, label, font_size = "#7a8a9a", 10, "", 0
+        elif t >= 28.0: bg, size, label, font_size = "#e63946", 30, f"{t:.1f}", 9
+        elif t >= 27.0: bg, size, label, font_size = "#e07020", 10, "", 0
+        elif t >= 25.0: bg, size, label, font_size = "#e6b800", 10, "", 0
+        elif field == "최근관측온도": bg, size, label, font_size = "#7a8a9a", 10, "", 0
+        elif t <= 23.9: bg, size, label, font_size = "#7a8a9a", 10, "", 0
+        else: bg, size, label, font_size = "#2d9e2d", 10, "", 0
+
+        z_offset = int(t * 10) if mode != "low" else int((40 - t) * 10)
+        border_css = "none"
+        extra_row = f"<div class='popup-row'><span>관측시각</span><span style='color:#7ec8e3'>{r['최근관측']}</span></div>" if field == "최근관측온도" else ""
+
+        # 전일/2일전 비교 행은 '금일수온' 탭(field == "금일수온")에서만 표시하고,
+        # 실제 온도 값까지 함께 보여준다 (기존엔 차이값만 표시).
+        diff_rows = ""
+        if field == "금일수온":
+            yest_t = r.get("전일수온")
+            diff_val = r["전일대비"]
+            diff = fmt_diff_fn(diff_val)
+            diff_color = "#e63946" if (diff_val is not None and diff_val >= 0) else "#457b9d"
+            diff_arrow = "▲" if (diff_val is not None and diff_val >= 0) else "▼"
+            yest_t_str = f"{yest_t:.1f}°C" if yest_t is not None else "—"
+
+            day2_t = r.get("2일전수온")
+            diff2_val = r.get("2일전대비")
+            diff2 = fmt_diff_fn(diff2_val)
+            diff2_color = "#e63946" if (diff2_val is not None and diff2_val >= 0) else "#457b9d"
+            diff2_arrow = "▲" if (diff2_val is not None and diff2_val >= 0) else "▼"
+            day2_t_str = f"{day2_t:.1f}°C" if day2_t is not None else "—"
+
+            diff_rows = (
+                f"<div class='popup-row'><span>전일</span><span>{yest_t_str} "
+                f"<span style='color:{diff_color};font-weight:700'>({diff_arrow} {diff}°C)</span></span></div>"
+                f"<div class='popup-row'><span>2일전</span><span>{day2_t_str} "
+                f"<span style='color:{diff2_color};font-weight:700'>({diff2_arrow} {diff2}°C)</span></span></div>"
+            )
+
+        popup_html = (
+            f"<div class='popup-inner'><div class='popup-rank'>#{i}</div>"
+            f"<div class='popup-name'>{nm}</div><div class='popup-sea'>{sea}</div>"
+            f"<div class='popup-temp'>{t:.1f}<span class='unit'> °C</span></div>{extra_row}"
+            f"{diff_rows}</div>"
+        )
+        icon_html = f"<div class='temp-marker' style='width:{size}px;height:{size}px;background:{bg};border:{border_css};font-size:{font_size}px;'>{label}</div>"
+        marker_lines.append(
+            f"  L.marker([{lat},{lng}],{{zIndexOffset:{z_offset},icon:L.divIcon({{className:'',html:{repr(icon_html)},iconSize:[{size},{size}],iconAnchor:[{size//2},{size//2}],popupAnchor:[0,-{size//2+6}]}})}})"
+            f".addTo({group_var}).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:220}});"
+        )
+    return "\n".join(marker_lines), no_coord
+
+
+def _haversine_km(lat1, lng1, lat2, lng2) -> float:
+    """두 좌표 간 거리(km)."""
+    R = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lng2 - lng1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlambda / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+def _build_special_points_js(results: list[dict]) -> tuple[str, dict]:
+    """
+    1번 탭(금일수온) 우측 상단 '특이지점' 아이콘 클릭 시 표시할 마커를 생성.
+
+    판정 기준:
+      1) 금일·전일·2일전 수온이 모두 28.0°C 이상   → 빨강(#ff0000)
+      2) (1)이 아니면서, 반경상 가장 가까운 관측소 2곳 중
+         어느 하나라도 금일수온이 5.0°C 이상 차이   → 파랑(#0019F4)
+      3) 그 외                                      → 회색(#8a8a8a)
+    """
+    pts = []
+    for r in results:
+        nm = r["관측소명"]
+        coords = STATION_COORDS.get(nm)
+        t_today = r.get("금일수온")
+        if coords is None or t_today is None:
+            continue
+        pts.append({"name": nm, "lat": coords[0], "lng": coords[1], "t": t_today, "r": r})
+
+    marker_lines = []
+    counts = {"red": 0, "blue": 0, "gray": 0}
+
+    for p in pts:
+        # 반경(거리) 상 가장 가까운 관측소 2곳 탐색
+        dists = sorted(
+            ((_haversine_km(p["lat"], p["lng"], q["lat"], q["lng"]), q) for q in pts if q is not p),
+            key=lambda x: x[0],
+        )
+        nearest2 = dists[:2]
+
+        r = p["r"]
+        t_today, t_yest, t_2ago = r.get("금일수온"), r.get("전일수온"), r.get("2일전수온")
+        hot3 = (
+            t_today is not None and t_yest is not None and t_2ago is not None
+            and t_today >= 28.0 and t_yest >= 28.0 and t_2ago >= 28.0
+        )
+        # 냉수대 판정: 본인이 인접 관측소보다 5도 이상 '낮은' 경우만 해당 (높은 지점은 제외)
+        cold_spot = any((q["t"] - p["t"]) >= 5.0 for _, q in nearest2)
+
+        if hot3:
+            color, reason = "#ff0000", "3일 연속 28℃ 이상"
+            counts["red"] += 1
+        elif cold_spot:
+            color, reason = "#0019F4", "인접 관측소보다 5℃ 이상 낮음 (냉수대)"
+            counts["blue"] += 1
+        else:
+            color, reason = "#8a8a8a", "특이사항 없음"
+            counts["gray"] += 1
+
+        neighbor_info = ", ".join(f"{q['name']} {q['t']:.1f}°C ({d:.1f}km)" for d, q in nearest2) or "—"
+        popup_html = (
+            f"<div class='popup-inner'><div class='popup-name'>{p['name']}</div>"
+            f"<div class='popup-sea'>{r['해역']}</div>"
+            f"<div class='popup-temp'>{t_today:.1f}<span class='unit'> °C</span></div>"
+            f"<div class='popup-row'><span>판정</span><span style='color:{color};font-weight:700'>{reason}</span></div>"
+            f"<div class='popup-row'><span>전일/2일전</span><span>"
+            f"{(f'{t_yest:.1f}' if t_yest is not None else '—')}°C / "
+            f"{(f'{t_2ago:.1f}' if t_2ago is not None else '—')}°C</span></div>"
+            f"<div class='popup-row'><span>인접 2개소</span><span style='font-size:10.5px;text-align:right'>{neighbor_info}</span></div>"
+            f"</div>"
+        )
+        icon_html = f"<div class='special-marker' style='background:{color};'></div>"
+        marker_lines.append(
+            f"  L.marker([{p['lat']},{p['lng']}],{{icon:L.divIcon({{className:'',html:{repr(icon_html)},iconSize:[15,15],iconAnchor:[7,7],popupAnchor:[0,-9]}})}})"
+            f".addTo(specialLayerGroup).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:230}});"
+        )
+
+    return "\n".join(marker_lines), counts
+
+# ── 2. 해역도 이미지 자동 감지 및 Base64 변환 모듈 ────────
+MAP_IMAGE_PATH = None          # 이번 실행에 쓴 해역도 그림
+def get_map_image_base64() -> str:
+    img_candidates = []
+    for d in SEARCH_DIRS:
+        if os.path.exists(d):
+            for ext in ("*.jpg", "*.jpeg", "*.png", "*.webp"):
+                img_candidates.extend(glob.glob(os.path.join(d, ext)))
+
+    img_candidates = list(set(img_candidates))
+    best_img = None
+    for p in sorted(img_candidates, key=os.path.getmtime, reverse=True):
+        fname = os.path.basename(p)
+        if any(k in fname for k in ["본부", "해역도", "특보", "8."]):
+            best_img = p
+            break
+            
+    if not best_img and img_candidates:
+        best_img = sorted(img_candidates, key=os.path.getmtime, reverse=True)[0]
+
+    global MAP_IMAGE_PATH
+    if best_img and os.path.exists(best_img):
+        MAP_IMAGE_PATH = best_img
+        try:
+            with open(best_img, "rb") as f:
+                b64_data = base64.b64encode(f.read()).decode("utf-8")
+            ext = os.path.splitext(best_img)[1].lower().replace(".", "")
+            if ext == "jpg": ext = "jpeg"
+            return f"data:image/{ext};base64,{b64_data}"
+        except Exception:
+            pass
+
+    return "8.14 본부.jpg"
+
+# ── 3. HWPX 자동 파싱 및 정밀 일자 추출 모듈 ─────────────
+# 파일 안에 여러 날짜의 보고서가 합본된 경우(제1호~제N호)를 지원.
+# 반환: {"date": 최신날짜, "cum_damage_eok": ..., "cum_dead_fish_k": ...,
+#         "breakdown": {지역: {품종: {damage,qty}}},
+#         "all_dates": {날짜: {cum_damage_eok, cum_dead_fish_k, breakdown}} }
+
+_SPECIES_KW  = ["강도다리", "광어", "넙치", "우럭", "숭어", "참돔", "전복", "멍게", "방어", "새우", "기타어류"]
+_HWPX_REGIONS = ["경북", "전남", "제주", "충남", "경남", "전북", "강원", "부산"]
+_DATE_RE = re.compile(
+    r"호 \([\u2018\u2019\'']26[.](\d{1,2})[.]\s*(\d{1,2})[.(\u2018]"
+)
+_FNAME_DATE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})")   # 예: 260929_고수온_상황_및_전망_제76호_.hwpx
+_AGA_RE = re.compile(r"^\d+\s*\(\s*\d+\s*\)$")              # 어가(보험) 셀: 611(264)
+
+DAMAGE_START   = "07.29"      # 2026년 피해 집계 시작일
+CACHE_SCHEMA   = 2            # 총계(어류+패류+멍게) 기준 캐시 형식. 이전(어류 전용) 캐시는 무시
+SPECIES_ORDER  = ["광어", "우럭", "숭어", "강도다리", "기타어류", "전복", "멍게"]   # 범례 순서
+SPECIES_UNIT   = {"멍게": "줄"}                                                    # 그 외는 천마리
+REGION_ORDER   = ["경북", "전남", "제주", "충남", "경남", "전북", "강원", "부산"]
+
+
+def _norm_species(sp: str) -> str:
+    if sp in ("광어", "넙치"): return "광어"
+    if sp in ("기타어류", "방어"): return "기타어류"
+    return sp
+
+def _num(s):
+    """'1,234' / '3,695줄' / '4.75' -> float, 숫자가 아니면 None"""
+    if s is None: return None
+    t = re.sub(r"[,\s%줄]", "", str(s))
+    try: return float(t)
+    except ValueError: return None
+
+def _first_num(s):
+    """'25,750 / 3,776줄' -> 25750.0 (슬래시 앞 첫 숫자)"""
+    m = re.search(r"\d[\d,]*\.?\d*", str(s))
+    return float(m.group(0).replace(",", "")) if m else None
+
+def _species_of_row(r: list):
+    c0 = r[0].replace(" ", "") if r else ""
+    cands = [c0]
+    if "누계" in c0 and len(r) > 1:                 # '패류 등 누계 | 전복 | ...'
+        cands.append(r[1].replace(" ", ""))
+    for c in cands:
+        for kw in _SPECIES_KW:
+            if c.startswith(kw): return _norm_species(kw)
+    return None
+
+def _fname_date(file_path: str):
+    """파일명 앞 6자리(YYMMDD) -> 'MM.DD' (2026년만 인정)"""
+    m = _FNAME_DATE_RE.match(os.path.basename(file_path))
+    if not m or m.group(1) != "26": return None
+    mm, dd = int(m.group(2)), int(m.group(3))
+    if not (1 <= mm <= 12 and 1 <= dd <= 31): return None
+    return f"{mm:02d}.{dd:02d}"
+
+
+def _parse_one_damage_table(rows: list) -> dict:
+    """피해 테이블 1개 -> {"total_dmg": 총계 피해액(천원), "total_qty_k": 총계 피해량(천마리),
+                          "breakdown": {지역: {품종: {damage(천원), qty}}}}
+    - '어류 누계' / '패류 등 누계' 이후의 지역 행만 누계로 합산 (금일 행은 제외)
+    - 어가(보험) 셀(예: 99(72))의 위치를 기준으로 지역/피해액/피해량을 읽어 병합셀로 열 수가 달라져도 대응
+    - 멍게는 피해량 단위가 '줄'이라 qty에 줄 수로 저장 (천마리 합계에서는 제외됨)"""
+    bd = defaultdict(lambda: defaultdict(lambda: {"damage": 0.0, "qty": 0.0}))
+    total_dmg = total_qty_k = None
+    section = None
+    cur_sp = None
+    for r in rows:
+        if not r or not any(c.strip() for c in r): continue
+        c0 = r[0].replace(" ", "")
+        ai = next((i for i, c in enumerate(r) if _AGA_RE.match(c.strip())), None)
+
+        if c0.startswith("총계") or c0.startswith("합계"):
+            if ai is not None and ai + 2 < len(r):
+                total_dmg = _num(r[ai + 1])
+                total_qty_k = _first_num(r[ai + 2])
+            section, cur_sp = None, None
+            continue
+
+        is_cum_head = "누계" in c0             # 어류 누계 / 패류 등 누계 행
+        if is_cum_head:
+            section = "shell" if c0.startswith("패류") else "fish"
+            cur_sp = _species_of_row(r)
+        elif section is None:
+            continue                           # '금일' 구간은 무시
+        else:
+            sp = _species_of_row(r)
+            if sp: cur_sp = sp
+        if ai is None or ai < 1: continue
+
+        # 누계 행이라도 '소계/-' 지역이면 소계 행이므로 건너뜀(지역 행에서 합산), 지역이 있으면 데이터 행으로 취급
+        reg = r[ai - 1].strip()
+        if not reg or reg in ("-", "소계") or _num(reg) is not None: continue
+        qty_raw = r[ai + 2] if ai + 2 < len(r) else ""
+        row_sp = "멍게" if "줄" in qty_raw else cur_sp     # 멍게는 피해량이 '줄' 단위 → 행 순서와 무관하게 구분
+        if row_sp is None: continue
+        dmg = _num(r[ai + 1]) if ai + 1 < len(r) else None
+        qty = _num(qty_raw)
+        if dmg and 0 < dmg < 100000000:
+            bd[reg][row_sp]["damage"] += dmg
+            if qty and qty > 0: bd[reg][row_sp]["qty"] += qty
+    return {"total_dmg": total_dmg, "total_qty_k": total_qty_k,
+            "breakdown": {rg: dict(spd) for rg, spd in bd.items()}}
+
+
+def _build_damage_entry(rows: list, label: str = "") -> dict | None:
+    p = _parse_one_damage_table(rows)
+    bd = p["breakdown"]
+    sum_dmg = sum(v["damage"] for sp in bd.values() for v in sp.values())
+    sum_qty = sum(v["qty"] for sp in bd.values() for s, v in sp.items() if s not in SPECIES_UNIT)
+    cum_dmg = p["total_dmg"] if p["total_dmg"] and p["total_dmg"] > 0 else sum_dmg
+    cum_fish = p["total_qty_k"] if p["total_qty_k"] else sum_qty
+    if cum_dmg <= 0 and not bd:
+        return None
+    if p["total_dmg"] and abs(sum_dmg - p["total_dmg"]) / p["total_dmg"] > 0.005:
+        print(f"  ⚠ {label} 총계({p['total_dmg']:,.0f}천원)와 지역·품종 합({sum_dmg:,.0f}천원)이 다릅니다. 표 구조를 확인하세요.")
+    return {
+        "cum_damage_eok": round(cum_dmg / 100000, 2),
+        "cum_dead_fish_k": round(cum_fish, 1),
+        "breakdown": bd,
+    }
+
+
+def parse_hwpx_file(file_path: str) -> dict | None:
+    name = os.path.basename(file_path)
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            sec_files = sorted(n for n in zf.namelist() if n.startswith("Contents/section") and n.endswith(".xml"))
+            if not sec_files: return None
+            xml_bytes = zf.read(sec_files[0])
+
+        root = ET.fromstring(xml_bytes)
+        for elem in root.iter():
+            if "}" in elem.tag: elem.tag = elem.tag.split("}", 1)[1]
+
+        # XML DFS: 텍스트 노드와 피해 테이블을 출현 순서대로 수집
+        items = []  # ('text', str) | ('damage_table', rows)
+        def _walk(elem):
+            if elem.tag == "t" and elem.text:
+                items.append(("text", elem.text.strip()))
+            elif elem.tag == "tbl":
+                rows = []
+                for tr in elem.findall(".//tr"):
+                    row = ["".join(t.text for t in tc.findall(".//t") if t.text).strip() for tc in tr.findall(".//tc")]
+                    rows.append(row)
+                flat = " ".join(" ".join(r) for r in rows)
+                if "피해액" in flat and ("누계" in flat or "어류합계" in flat or "어가" in flat):
+                    items.append(("damage_table", rows))
+                    return
+            for child in elem:
+                _walk(child)
+        _walk(root)
+
+        # 날짜 → 피해 테이블 매핑 (합본 파일 대응)
+        text_buf = ""
+        last_date = None
+        all_dates: dict = {}
+        for kind, content in items:
+            if kind == "text":
+                text_buf += content + " "
+                m = _DATE_RE.search(text_buf)
+                if m:
+                    last_date = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}"
+                    text_buf = ""
+            elif kind == "damage_table":
+                if last_date:
+                    entry = _build_damage_entry(content, f"{name}({last_date})")
+                    if entry: all_dates[last_date] = entry
+                    last_date = None
+                text_buf = ""
+
+        fn_date = _fname_date(file_path)
+
+        # 날짜-테이블 매핑 실패 시 폴백: 파일명 날짜 → 본문 날짜 → 파일명 숫자 순
+        if not all_dates:
+            full_text = " ".join(t.text for t in root.iter("t") if t.text)
+            date_hits = list(_DATE_RE.finditer(full_text))
+            fallback_date = fn_date
+            if not fallback_date and date_hits:
+                h = date_hits[-1]
+                fallback_date = f"{int(h.group(1)):02d}.{int(h.group(2)):02d}"
+            if not fallback_date:
+                m_fn = re.search(r"(\d{1,2})[.\-_](\d{1,2})", name)
+                if m_fn: fallback_date = f"{int(m_fn.group(1)):02d}.{int(m_fn.group(2)):02d}"
+            if not fallback_date: return None
+            last_rows = [c for k, c in items if k == "damage_table"]
+            if not last_rows: return None
+            entry = _build_damage_entry(last_rows[-1], f"{name}({fallback_date})")
+            if not entry: return None
+            all_dates[fallback_date] = entry
+
+        # 1개 호 파일인데 본문 기준일이 파일명 날짜와 다르면(본문 날짜 오기 등) 파일명 날짜를 사용
+        if fn_date and len(all_dates) == 1:
+            hd = next(iter(all_dates))
+            if hd != fn_date:
+                print(f"  ⚠ {name}: 본문 기준일({hd})과 파일명 날짜({fn_date})가 달라 파일명 날짜를 사용합니다.")
+                all_dates = {fn_date: all_dates[hd]}
+
+        latest_date = sorted(all_dates.keys())[-1]
+        latest = all_dates[latest_date]
+        return {
+            "date": latest_date,
+            "cum_damage_eok": latest["cum_damage_eok"],
+            "cum_dead_fish_k": latest["cum_dead_fish_k"],
+            "breakdown": latest["breakdown"],
+            "all_dates": all_dates,
+        }
+    except Exception as e:
+        print(f"  [!] HWPX 파싱 건너뜀 ({name}): {e}")
+        return None
+
+
+def _ordered_regions(regs) -> list:
+    regs = list(regs)
+    return [r for r in REGION_ORDER if r in regs] + [r for r in regs if r not in REGION_ORDER]
+
+
+def _make_history_entry(bd: dict) -> dict:
+    """breakdown(천원) -> 히스토리 항목(억원). 데이터가 있는 품종·지역만 저장"""
+    species: dict = {}
+    for reg, spd in bd.items():
+        for sp, v in spd.items():
+            species.setdefault(sp, {})[reg] = {"damage": round(v["damage"] / 100000, 4), "qty": round(v["qty"], 2)}
+    return {"regions": _ordered_regions(bd.keys()), "species": species}
+
+
+def load_all_hwpx_reports() -> tuple[list, list, list, dict, dict]:
+    timeline_dict: dict = {}
+    history: dict = {}   # 날짜 -> {"regions": [...], "species": {품종: {지역: {damage(억), qty}}}}
+
+    # 캐시(총계 기준 형식)만 이어받는다. 어류 전용이던 이전 캐시는 값이 달라 사용하지 않음.
+    if os.path.exists(CACHE_FILE_PATH):
+        try:
+            with open(CACHE_FILE_PATH, "r", encoding="utf-8") as f:
+                cdata = json.load(f)
+            if cdata.get("schema_version") == CACHE_SCHEMA:
+                for k, v in (cdata.get("timeline") or {}).items():
+                    if k >= DAMAGE_START and v.get("cum_damage_eok", 0) > 0:
+                        timeline_dict[k] = v
+                history = cdata.get("region_species_history") or {}
+            else:
+                print("  ℹ 이전 형식(어류 전용) 캐시는 사용하지 않고 HWPX 보고서로 다시 만듭니다.")
+        except Exception:
+            pass
+
+    all_hwpx_files = []
+    for d in SEARCH_DIRS:
+        if os.path.exists(d):
+            all_hwpx_files.extend(glob.glob(os.path.join(d, "*.hwpx")))
+    all_hwpx_files = sorted(set(all_hwpx_files), key=lambda p: os.path.basename(p))
+
+    seen_files: dict = {}
+    if all_hwpx_files:
+        print(f"  📂 HWPX 보고서 {len(all_hwpx_files)}개 자동 탐색 및 파싱 중...")
+        for fpath in all_hwpx_files:
+            res = parse_hwpx_file(fpath)
+            if not res:
+                print(f"  [!] 피해 표를 읽지 못해 제외: {os.path.basename(fpath)}")
+                continue
+            for date_key, dv in res.get("all_dates", {}).items():
+                if date_key < DAMAGE_START or dv.get("cum_damage_eok", 0) <= 0:
+                    continue
+                if date_key in seen_files and seen_files[date_key] != os.path.basename(fpath):
+                    print(f"  ⚠ {date_key} 보고서가 중복됩니다: {seen_files[date_key]} → {os.path.basename(fpath)} 값으로 덮어씀")
+                seen_files[date_key] = os.path.basename(fpath)
+                timeline_dict[date_key] = {"cum_damage_eok": dv["cum_damage_eok"], "cum_dead_fish_k": dv["cum_dead_fish_k"]}
+                history[date_key] = _make_history_entry(dv.get("breakdown", {}))
+
+    history = {k: v for k, v in history.items() if k >= DAMAGE_START}
+    sorted_dates = sorted(timeline_dict.keys())
+    labels = sorted_dates
+    damage = [timeline_dict[d]["cum_damage_eok"] for d in sorted_dates]
+    fish   = [timeline_dict[d]["cum_dead_fish_k"] for d in sorted_dates]
+
+    # 보고서가 빠진 날짜 알림 (그래프에는 있는 날짜만 표시)
+    if sorted_dates:
+        try:
+            d0 = datetime.strptime("2026." + sorted_dates[0], "%Y.%m.%d")
+            d1 = datetime.strptime("2026." + sorted_dates[-1], "%Y.%m.%d")
+            missing = [(d0 + timedelta(days=i)).strftime("%m.%d") for i in range((d1 - d0).days + 1)
+                       if (d0 + timedelta(days=i)).strftime("%m.%d") not in timeline_dict]
+            if missing:
+                print(f"  ⚠ 보고서가 없는 날짜: {', '.join(missing)}")
+        except Exception:
+            pass
+
+    # ── 품종 목록: 범례 고정 순서 + (표에 새로 나타난) 기타 품종 ──
+    extra_sp = []
+    for e in history.values():
+        for sp in e.get("species", {}):
+            if sp not in SPECIES_ORDER and sp not in extra_sp: extra_sp.append(sp)
+    species_list = list(SPECIES_ORDER) + extra_sp
+
+    # ── 지역별·품종별 막대 (가장 최근 날짜 기준) ──
+    region_species = {"regions": [], "species": {sp: [] for sp in species_list}, "qty": {sp: [] for sp in species_list}}
+    if history:
+        snap_date = sorted_dates[-1] if sorted_dates and sorted_dates[-1] in history else sorted(history.keys())[-1]
+        snap = history[snap_date]
+        regs = _ordered_regions(snap.get("regions", []))
+        region_species["regions"] = regs
+        for sp in species_list:
+            for reg in regs:
+                v = snap.get("species", {}).get(sp, {}).get(reg, {})
+                region_species["species"][sp].append(round(v.get("damage", 0.0), 2))
+                region_species["qty"][sp].append(round(v.get("qty", 0.0), 1))
+
+    # ── 지역 클릭 시 일자별 추이 (품종별 누계 피해액 + 총 피해량) ──
+    hist_dates = sorted(history.keys())
+    all_regions_seen: list = []
+    for d in hist_dates:
+        for r in history[d].get("regions", []):
+            if r not in all_regions_seen: all_regions_seen.append(r)
+
+    region_trend: dict = {}
+    for reg in _ordered_regions(all_regions_seen):
+        dmg_series = {sp: [] for sp in species_list}
+        qty_series = {sp: [] for sp in species_list}
+        total_dmg, total_qty_k = [], []
+        for d in hist_dates:
+            sp_map = history[d].get("species", {})
+            day_dmg, day_qty = 0.0, 0.0
+            for sp in species_list:
+                v = sp_map.get(sp, {}).get(reg, {})
+                dm, qt = v.get("damage", 0.0), v.get("qty", 0.0)
+                dmg_series[sp].append(round(dm, 4))
+                qty_series[sp].append(round(qt, 2))
+                day_dmg += dm
+                if sp not in SPECIES_UNIT: day_qty += qt
+            total_dmg.append(round(day_dmg, 2))
+            total_qty_k.append(round(day_qty, 1))
+        present = [sp for sp in species_list if any(x > 0 for x in dmg_series[sp])]
+        region_trend[reg] = {
+            "labels": hist_dates,
+            "damage": {sp: dmg_series[sp] for sp in present},
+            "qty": {sp: qty_series[sp] for sp in present},
+            "damageTotal": total_dmg,
+            "qtyTotalK": total_qty_k,
+        }
+
+    try:
+        with open(CACHE_FILE_PATH, "w", encoding="utf-8") as f:
+            json.dump({
+                "schema_version": CACHE_SCHEMA,
+                "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "basis": "총계(어류+패류+멍게)",
+                "timeline": timeline_dict,
+                "region_species": region_species,
+                "region_species_history": history
+            }, f, ensure_ascii=False, indent=2)
+        print(f"  💾 캐시 저장 완료: {CACHE_FILE_PATH}")
+    except Exception as e:
+        print(f"  [!] 캐시 저장 실패: {e}")
+
+    return labels, damage, fish, region_species, region_trend
+
+
+def save_html_map(results: list[dict], filename: str, generated_at: str):
+    def fmt_diff(v):
+        if v is None: return "—"
+        return f"+{v:.1f}" if v >= 0 else f"{v:.1f}"
+
+    # 1번 탭에서는 23.9°C 이하를 포함한 모든 유효 평균 수온을 표시한다.
+    hot_avg = [r for r in results if r["금일수온"] is not None]
+    hot_avg.sort(key=lambda r: r["금일수온"], reverse=True)
+    valid_temps = [r["금일수온"] for r in results if r["금일수온"] is not None]
+    national_avg = f"{sum(valid_temps)/len(valid_temps):.1f}" if valid_temps else "—"
+    global_max = f"{max(valid_temps):.1f}" if valid_temps else "—"
+    recv_cnt = len(valid_temps)
+    total_cnt = len(results)
+
+    def _high_bins(vals):
+        return (sum(1 for t in vals if t >= 28.0),
+                sum(1 for t in vals if 27.0 <= t < 28.0),
+                sum(1 for t in vals if 25.0 <= t < 27.0),
+                sum(1 for t in vals if 24.0 <= t < 25.0),
+                sum(1 for t in vals if t < 24.0))
+    hb28, hb27, hb25, hb24, hb23 = _high_bins(valid_temps)
+    over28_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 28.0)
+    over27_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 27.0)
+    over25_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 25.0)
+    over24_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 24.0)
+    markers_avg_js, no_coord_avg = _build_markers_js(hot_avg, "금일수온", fmt_diff)
+    special_js, special_counts = _build_special_points_js(results)
+
+    hot_last = [r for r in results if r["최근관측온도"] is not None]
+    hot_last.sort(key=lambda r: r["최근관측온도"], reverse=True)
+    valid_last = [r["최근관측온도"] for r in results if r["최근관측온도"] is not None]
+    last_avg = f"{sum(valid_last)/len(valid_last):.1f}" if valid_last else "—"
+    last_max = f"{max(valid_last):.1f}" if valid_last else "—"
+    recv_last = len(valid_last)
+
+    last_over28 = sum(1 for r in hot_last if r["최근관측온도"] >= 28.0)
+    last_over27 = sum(1 for r in hot_last if r["최근관측온도"] >= 27.0)
+    last_over25 = sum(1 for r in hot_last if r["최근관측온도"] >= 25.0)
+    last_over24 = len(hot_last)
+    lhb28, lhb27, lhb25, lhb24, lhb23 = _high_bins(valid_last)
+    lhb_low = lhb24 + lhb23   # 최근관측 탭은 25℃ 미만을 한 구간으로 표시
+
+    valid_times = [r["최근관측"] for r in results if r["최근관측"] and r["최근관측"] != "—" and ":" in r["최근관측"]]
+    latest_obs_time = max(valid_times) if valid_times else generated_at[:5]
+    markers_last_js, no_coord_last = _build_markers_js(hot_last, "최근관측온도", fmt_diff)
+
+    # ── 저수온 모드: 낮은 수온 순 정렬 + 구간별 개소 수 ──
+    low_avg  = sorted(hot_avg,  key=lambda r: r["금일수온"])
+    low_last = sorted(hot_last, key=lambda r: r["최근관측온도"])
+    markers_avg_low_js,  _ = _build_markers_js(low_avg,  "금일수온",     fmt_diff, mode="low", group_var="layerGroupLow")
+    markers_last_low_js, _ = _build_markers_js(low_last, "최근관측온도", fmt_diff, mode="low", group_var="layerGroupLow")
+    min_temp  = f"{min(valid_temps):.1f}" if valid_temps else "—"
+    def _low_bins(vals):
+        return (sum(1 for t in vals if t <= 5.0),
+                sum(1 for t in vals if 5.0 < t <= 7.0),
+                sum(1 for t in vals if 7.0 < t <= 8.0),
+                sum(1 for t in vals if t > 8.0))
+    lb5_cnt, lb7_cnt, lb10_cnt, lbover_cnt = _low_bins(valid_temps)
+    last_min   = f"{min(valid_last):.1f}" if valid_last else "—"
+    llb5_cnt, llb7_cnt, llb10_cnt, llbover_cnt = _low_bins(valid_last)
+
+    # ── 저수온: 최저수온 20개 지점 목록 (좌표가 있는 관측소만 — 누르면 그 지점으로 이동) ──
+    def _low_rank(rows, field, n=20):
+        out = []
+        for rank, r in enumerate(rows, 1):   # rank = 지도 팝업의 #순위와 같은 번호
+            c = STATION_COORDS.get(r["관측소명"])
+            if c is None or r[field] is None:
+                continue
+            out.append({"r": rank, "n": r["관측소명"], "sea": r["해역"], "t": round(r[field], 1), "lat": c[0], "lng": c[1]})
+            if len(out) >= n:
+                break
+        return out
+    json_low_rank = json.dumps([_low_rank(low_avg, "금일수온"), _low_rank(low_last, "최근관측온도")], ensure_ascii=False)
+
+    def no_coord_box(nc_list, field):
+        if not nc_list: return ""
+        items = "".join(f"<span class='nc-item'>{r['관측소명']} ({r[field]:.1f}°C)</span>" for r in nc_list)
+        return f"<div class='no-coord-box' id='nc-{field}'><span class='nc-label'>⚠ 좌표 미등록:</span> {items}</div>"
+
+    nc_avg_html = no_coord_box(no_coord_avg, "금일수온")
+    nc_last_html = no_coord_box(no_coord_last, "최근관측온도")
+
+    hwpx_labels, hwpx_damage, hwpx_fish, hwpx_region_species, hwpx_region_trend = load_all_hwpx_reports()
+    img_src = get_map_image_base64()
+
+    json_daily_labels = json.dumps(hwpx_labels, ensure_ascii=False)
+    json_daily_damage = json.dumps(hwpx_damage)
+    json_daily_fish = json.dumps(hwpx_fish)
+    json_regs = json.dumps(hwpx_region_species["regions"], ensure_ascii=False)
+
+    species_colors = {"광어": "#f4a261", "우럭": "#2a9d8f", "숭어": "#457b9d", "강도다리": "#e63946", "기타어류": "#a8dadc", "전복": "#b388eb", "멍게": "#f9c74f"}
+    FALLBACK_SPECIES_COLORS = ["#9d4edd", "#ffb703", "#06d6a0", "#118ab2", "#ef476f", "#8ecae6"]
+
+    # 어종별 고정 색상표: 현재 스냅샷 차트와 지역별 추이 차트가 항상 같은 색을 쓰도록
+    # 먼저 등장 가능한 모든 어종을 모아 한 번에 색을 배정한다.
+    all_species_for_color = list(hwpx_region_species["species"].keys())
+    for reg_data in hwpx_region_trend.values():
+        for sp in reg_data.get("species", {}):
+            if sp not in all_species_for_color:
+                all_species_for_color.append(sp)
+
+    species_color_map = {}
+    fallback_idx = 0
+    for sp in all_species_for_color:
+        if sp in species_colors:
+            species_color_map[sp] = species_colors[sp]
+        else:
+            species_color_map[sp] = FALLBACK_SPECIES_COLORS[fallback_idx % len(FALLBACK_SPECIES_COLORS)]
+            fallback_idx += 1
+
+    stacked_datasets = []
+    for sp_name, vals in hwpx_region_species["species"].items():
+        stacked_datasets.append({"label": sp_name, "data": vals, "backgroundColor": species_color_map.get(sp_name, "#999999")})
+    json_stacked_datasets = json.dumps(stacked_datasets, ensure_ascii=False)
+
+    json_species_colors = json.dumps(species_color_map, ensure_ascii=False)
+    json_region_qty = json.dumps(hwpx_region_species.get("qty", {}), ensure_ascii=False)
+    json_species_units = json.dumps(SPECIES_UNIT, ensure_ascii=False)
+    json_region_trend = json.dumps(hwpx_region_trend, ensure_ascii=False)
+
+    latest_date_str = hwpx_labels[-1] if hwpx_labels else TODAY[5:].replace("-", ".")
+    latest_total_eok = hwpx_damage[-1] if hwpx_damage else 0.0
+
+    html = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>국립수산과학원 수온 및 피해현황 대시보드 ({TODAY})</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="aquaculture_farms.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+<script>if(window.Chart){{Chart.defaults.font.family="'KakaoSmall','Malgun Gothic',sans-serif";Chart.defaults.animation=false;}}</script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@astryxdesign/core@0.7.18/src/reset.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@astryxdesign/core@0.7.18/dist/astryx.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@astryxdesign/theme-neutral@0.7.18/dist/theme.css">
+<script type="importmap">
+{{"imports":{{"react":"https://esm.sh/react@19.2.0","react/jsx-runtime":"https://esm.sh/react@19.2.0/jsx-runtime","react-dom":"https://esm.sh/react-dom@19.2.0","react-dom/client":"https://esm.sh/react-dom@19.2.0/client","@astryxdesign/core":"https://esm.sh/@astryxdesign/core@0.7.18?external=react,react-dom","@astryxdesign/theme-neutral":"https://esm.sh/@astryxdesign/theme-neutral@0.7.18?external=react,react-dom"}}}}
+</script>
+<style>
+  *{{box-sizing:border-box;margin:0;padding:0;}}
+  body{{font-family:'Apple SD Gothic Neo','Malgun Gothic',sans-serif;background:#0a1628;color:#e8f4f8;height:100vh;display:flex;flex-direction:column;overflow:hidden;}}
+  header{{padding:0 18px;background:#0d1e36;border-bottom:2px solid #1e3a5f;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;min-height:48px;}}
+  .tab-bar-inline{{display:flex;}}
+  .meta{{font-size:11px;color:#6b8fa8;text-align:right;white-space:nowrap;}}
+  .meta b{{color:#f4a261;}}
+  .tab-btn{{padding:9px 24px;font-size:13px;font-weight:600;color:#6b8fa8;cursor:pointer;border:none;background:transparent;border-bottom:3px solid transparent;margin-bottom:-2px;transition:color .2s,border-color .2s;white-space:nowrap;}}
+  .tab-btn:hover{{color:#b8d8e8;}}
+  .tab-btn.active{{color:#f4a261;border-bottom-color:#f4a261;}}
+  .tab-sub{{font-size:10px;font-weight:400;color:#6b8fa8;margin-left:5px;white-space:nowrap;}}
+  .tab-btn.active .tab-sub{{color:#7ec8e3;}}
+  @media (max-width: 600px) {{
+    header{{flex-wrap:wrap;row-gap:4px;padding:6px 12px;}}
+    .tab-bar-inline{{order:1;width:100%;}}
+    .tab-btn{{flex:1;padding:6px 2px;font-size:11px;text-align:center;}}
+    .tab-sub{{display:block;margin-left:0;font-size:8.5px;}}
+    .meta{{order:2;width:100%;text-align:left;font-size:10px;}}
+  }}
+  .map-panel{{flex:1;position:relative;display:none;height:calc(100vh - 48px);}}
+  .map-panel.active{{display:block;}}
+  .map-panel > div[id^="map"]{{width:100%;height:100%;}}
+  .custom-popup .leaflet-popup-content-wrapper{{background:#0d1e36;border:1px solid #1e3a5f;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.5);color:#e8f4f8;}}
+  .custom-popup .leaflet-popup-tip{{background:#1e3a5f;}}
+  .popup-inner{{padding:4px 2px;min-width:155px;}}
+  .popup-rank{{font-size:11px;color:#f4a261;margin-bottom:2px;}}
+  .popup-name{{font-size:15px;font-weight:700;color:#fff;margin-bottom:5px;}}
+  .popup-sea{{display:inline-block;font-size:11px;background:#1e3a5f;border-radius:4px;padding:2px 7px;margin-bottom:7px;color:#7ec8e3;}}
+  .popup-temp{{font-size:26px;font-weight:800;line-height:1;margin-bottom:6px;}}
+  .popup-temp .unit{{font-size:13px;font-weight:500;opacity:.8;}}
+  .popup-row{{font-size:12px;color:#7ec8e3;display:flex;justify-content:space-between;gap:14px;margin-top:3px;}}
+  .temp-marker{{border-radius:50%;border:2.5px solid;display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:800;box-shadow:0 2px 8px rgba(0,0,0,.5);cursor:pointer;transition:transform .15s;line-height:1;}}
+  .temp-marker:hover{{transform:scale(1.15);}}
+  .legend{{position:absolute;top:10px;right:10px;bottom:auto;z-index:1000;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:8px;padding:11px 15px;font-size:12px;color:#b8d8e8;backdrop-filter:blur(4px);min-width:160px;}}
+  #panel-0 .legend{{top:60px;right:10px;}}
+  .legend h4{{font-size:11px;color:#6b8fa8;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;}}
+  .legend-row{{display:flex;align-items:center;gap:8px;margin-bottom:5px;white-space:nowrap;}}
+  .legend-dot{{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.4);flex-shrink:0;}}
+  .stat-bar{{position:absolute;top:54px;left:10px;z-index:1000;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:8px;padding:10px 13px;font-size:12px;color:#b8d8e8;backdrop-filter:blur(4px);line-height:1.85;white-space:nowrap;}}
+  #panel-0 .stat-bar{{top:102px;}}
+
+  /* ── 좌측 상단: 야간/백색/영상 지도 선택 버튼 ── */
+  .basemap-btn-group{{position:absolute;top:10px;left:10px;z-index:1300;display:flex;align-items:center;gap:4px;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:20px;padding:4px;backdrop-filter:blur(4px);box-shadow:0 3px 12px rgba(0,0,0,.35);}}
+  .basemap-btn{{appearance:none;border:none;outline:none;cursor:pointer;font-size:11px;color:#b8d8e8;background:transparent;border-radius:16px;padding:6px 11px;white-space:nowrap;transition:background .2s,color .2s;font-family:inherit;}}
+  .basemap-btn:hover{{color:#e8f4f8;}}
+  .basemap-btn.active{{background:#2f6fed;color:#fff;font-weight:600;}}
+  .stat-bar .val{{color:#f4a261;font-weight:700;}}
+  .stat-bar .grn{{color:#4caf50;font-weight:700;}}
+  .stat-bar .org{{color:#e07020;font-weight:700;}}
+  .stat-bar .red{{color:#e63946;font-weight:700;}}
+  .stat-bar .lbl{{color:#6b8fa8;font-size:11px;}}
+  .no-coord-box{{position:absolute;bottom:22px;left:10px;z-index:1000;background:rgba(13,30,54,.9);border:1px solid #2a4a6f;border-radius:7px;padding:8px 12px;font-size:11px;color:#6b8fa8;max-width:360px;backdrop-filter:blur(4px);}}
+  .nc-label{{color:#f4a261;font-weight:600;margin-right:4px;}}
+  .nc-item{{display:inline-block;margin:2px 4px 2px 0;background:#1e3a5f;border-radius:3px;padding:1px 5px;color:#b8d8e8;}}
+
+  /* ── 금일 수온 탭: 우측 상단 지도 제어 및 양식장 전환 UI ── */
+  .map-action-controls{{position:absolute;top:10px;right:10px;z-index:1200;display:flex;align-items:center;gap:7px;}}
+  .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle{{position:static;width:42px;height:42px;border:1px solid #2a4a70;border-radius:8px;background:rgba(13,30,54,.96);color:#7ec8e3;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(4px);}}
+  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover,.special-toggle:hover{{border-color:#f4a261;color:#f4a261;}}
+  .water-info-toggle.active{{background:#1e4b68;border-color:#7ec8e3;color:#e8f4f8;box-shadow:0 0 0 3px rgba(126,200,227,.18);}}
+  .farm-toggle.active{{background:#f4a261;border-color:#ffd166;color:#0a1628;box-shadow:0 0 0 3px rgba(244,162,97,.22);}}
+  .contour-toggle.active{{background:#2e86de;border-color:#7ec8e3;color:#fff;box-shadow:0 0 0 3px rgba(46,134,222,.25);}}
+  .special-toggle.active{{background:#7a2f2f;border-color:#ff8f8f;color:#ffe3e3;box-shadow:0 0 0 3px rgba(255,0,0,.2);}}
+  .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg,.special-toggle svg{{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}}
+  .special-marker{{width:15px;height:15px;border-radius:50%;box-shadow:0 2px 8px rgba(0,0,0,.55);cursor:pointer;transition:transform .15s;}}
+  .special-marker:hover{{transform:scale(1.2);}}
+  .special-legend-hint{{position:absolute;bottom:22px;right:10px;z-index:1000;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:8px;padding:9px 12px;font-size:11px;color:#b8d8e8;backdrop-filter:blur(4px);display:none;}}
+  .special-legend-hint.show{{display:block;}}
+  .special-legend-hint .legend-row{{display:flex;align-items:center;gap:8px;margin-bottom:4px;white-space:nowrap;}}
+  .special-legend-hint .legend-row:last-child{{margin-bottom:0;}}
+  .special-legend-hint .legend-dot{{width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.4);flex-shrink:0;}}
+  .contour-msg{{position:absolute;top:60px;right:10px;z-index:1300;background:rgba(13,30,54,.95);border:1px solid #2a4a70;border-radius:8px;padding:9px 13px;font-size:12px;color:#e8f4f8;max-width:230px;line-height:1.4;box-shadow:0 3px 12px rgba(0,0,0,.35);display:none;}}
+  .contour-traffic-badge{{position:absolute;bottom:10px;left:10px;z-index:1300;background:rgba(13,30,54,.85);border:1px solid #2a4a70;border-radius:6px;padding:5px 10px;font-size:11px;color:#9fb8cc;box-shadow:0 2px 8px rgba(0,0,0,.3);display:none;}}
+  .contour-tip{{background:#0d1e36!important;border:1px solid #2a4a70!important;color:#e8f4f8!important;font-size:11px!important;padding:2px 6px!important;box-shadow:none!important;}}
+  .contour-tip::before{{display:none!important;}}
+  .depth-sounding-icon{{background:transparent;border:none;}}
+  .depth-sounding-label{{font-size:10px;font-weight:700;text-shadow:-1px 0 #06131f,0 1px #06131f,1px 0 #06131f,0 -1px #06131f,0 0 4px #06131f;white-space:nowrap;pointer-events:auto;cursor:default;user-select:none;}}
+  .farm-search{{position:absolute;top:56px;left:10px;z-index:1200;display:none;width:min(360px,calc(100vw - 82px));padding:7px 8px;background:rgba(13,30,54,.96);border:1px solid #1e3a5f;border-radius:8px;color:#b8d8e8;box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(4px);}}
+  .farm-search.visible{{display:block;}}
+  .farm-search-row{{display:flex;gap:5px;}}
+  .farm-search-row input{{flex:1;min-width:0;height:30px;padding:0 8px;border:1px solid #2a4a70;border-radius:5px;background:#091729;color:#e8f4f8;font-size:11px;outline:none;}}
+  .farm-search-row input:focus{{border-color:#7ec8e3;}}
+  .farm-search-row input::placeholder{{color:#6b8fa8;}}
+  .farm-search-row button{{height:30px;padding:0 10px;border:1px solid #f4a261;border-radius:5px;background:#f4a261;color:#0a1628;font-size:11px;font-weight:700;cursor:pointer;}}
+  .farm-search-results{{display:none;margin-top:7px;max-height:300px;overflow-y:auto;border-top:1px solid #1e3a5f;padding-top:6px;}}
+  .farm-search-results.show{{display:block;}}
+  .farm-search-count{{font-size:10px;color:#7ec8e3;margin-bottom:5px;}}
+  .farm-search-item{{display:block;width:100%;text-align:left;padding:7px 8px;margin-bottom:4px;border:1px solid #1e3a5f;border-radius:6px;background:#0d1e36;color:#b8d8e8;cursor:pointer;}}
+  .farm-search-item:hover{{background:#17304f;border-color:#7ec8e3;}}
+  .farm-search-item strong{{display:block;color:#fff;font-size:12px;margin-bottom:2px;}}
+  .farm-search-item span{{display:block;font-size:10px;color:#7ec8e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
+  .farm-search-empty{{font-size:11px;color:#f4a261;padding:5px 2px;}}
+  .farm-gps{{position:absolute;top:108px;left:10px;z-index:1200;display:none;width:40px;height:40px;border:1px solid #2a4a70;border-radius:50%;background:rgba(13,30,54,.96);color:#4a9fd8;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(4px);}}
+  .farm-gps.visible{{display:flex;}}
+  .farm-gps.active{{background:#123259;border-color:#8fd6ff;color:#8fd6ff;box-shadow:0 0 0 4px rgba(74,159,216,.25),0 3px 12px rgba(0,0,0,.35);}}
+  .farm-gps svg{{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}}
+  .farm-hidden{{display:none !important;}}
+  .water-info-hidden{{display:none !important;}}
+  .farm-popup .leaflet-popup-content-wrapper{{background:#0d1e36;border:1px solid #1e3a5f;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.5);color:#e8f4f8;}}
+  .farm-popup .leaflet-popup-tip{{background:#1e3a5f;}}
+  .farm-popup-card{{padding:3px 1px;min-width:210px;}}
+  .farm-popup-tag{{display:inline-block;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:700;color:#fff;margin-bottom:6px;}}
+  .farm-popup-title{{font-size:14px;font-weight:700;color:#fff;margin-bottom:6px;}}
+  .farm-popup-row{{font-size:11px;color:#b8d8e8;line-height:1.45;margin-top:3px;}}
+  .farm-popup-row b{{color:#7ec8e3;}}
+  @media (max-width:600px) {{
+    .map-action-controls{{top:7px;right:7px;gap:6px;}}
+    .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle{{width:39px;height:39px;}}
+    .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg,.special-toggle svg{{width:21px;height:21px;}}
+    .special-legend-hint{{bottom:18px;right:7px;font-size:10.5px;padding:8px 10px;}}
+    .contour-msg{{top:56px;right:7px;max-width:190px;font-size:11px;padding:7px 10px;}}
+    .stat-bar{{top:50px;left:7px;}}
+    #panel-0 .stat-bar{{top:96px;left:7px;font-size:11px;padding:8px 10px;line-height:1.7;}}
+    #panel-0 .legend{{top:56px;right:7px;min-width:145px;padding:9px 11px;font-size:11px;}}
+    #panel-0 .legend h4{{margin-bottom:6px;}}
+    #panel-0 .legend-row{{gap:6px;margin-bottom:4px;}}
+    #panel-0 .legend-dot{{width:14px;height:14px;}}
+    .farm-search{{top:53px;left:7px;}}
+    .farm-gps{{top:103px;left:7px;}}
+    .basemap-btn-group{{top:7px;left:7px;gap:3px;padding:3px;}}
+    .basemap-btn{{font-size:10px;padding:5px 8px;}}
+  }}
+
+  /* ── 3번 탭 (피해현황 및 특보 대시보드) 스타일 ── */
+  .damage-panel{{
+    flex:1;
+    position:relative;
+    display:none;
+    overflow-y:auto;
+    overflow-x:hidden;
+    padding:18px 20px;
+    gap:18px;
+    min-height:calc(100vh - 48px);
+    grid-template-columns:1fr;
+  }}
+  .damage-panel.active{{display:grid;}}
+  @media (min-width: 980px) {{
+    .damage-panel{{grid-template-columns: 1fr 1fr;}}
+  }}
+
+  /* 모든 박스의 공통 카드 규격 */
+  .damage-box{{
+    background:#0d1e36;
+    border:1px solid #1e3a5f;
+    border-radius:10px;
+    padding:16px 20px;
+    display:flex;
+    flex-direction:column;
+    min-height:340px;
+    box-shadow:0 4px 15px rgba(0,0,0,0.25);
+  }}
+  .card-header{{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    border-bottom:1px solid #1a3353;
+    padding-bottom:10px;
+    margin-bottom:12px;
+    min-height:28px;
+  }}
+  .card-header h3{{font-size:14px;font-weight:700;color:#e8f4f8;display:flex;align-items:center;gap:8px;}}
+  .card-header h3::before{{content:'';display:inline-block;width:4px;height:14px;background:#f4a261;border-radius:2px;}}
+  .badge-tag{{font-size:11px;padding:3px 9px;background:#162e4a;border:1px solid #23476f;color:#7ec8e3;border-radius:4px;font-weight:500;}}
+
+  /* 1행 전용 카드 높이 */
+  .top-card{{
+    min-height:540px;
+    height:560px;
+  }}
+
+  /* [1행 좌측] 해역도 사진 박스 */
+  .map-box-inner{{
+    flex:1;
+    background:#071220;
+    border:1px solid #162e4a;
+    border-radius:6px;
+    padding:4px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    overflow:hidden;
+  }}
+  .map-box-inner img{{
+    width:100%;
+    height:100%;
+    object-fit:contain;
+    border-radius:4px;
+    display:block;
+  }}
+
+  /* [1행 우측] 위기경보 테이블 박스 */
+  .table-box-inner{{
+    flex:1;
+    background:#071220;
+    border:1px solid #162e4a;
+    border-radius:6px;
+    padding:8px 12px;
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }}
+  .table-scroll{{
+    flex:1;
+    display:flex;
+    flex-direction:column;
+    justify-content:flex-start;
+    overflow-y:auto;
+  }}
+  .table-scroll::-webkit-scrollbar{{width:6px;}}
+  .table-scroll::-webkit-scrollbar-thumb{{background:#1e3a5f;border-radius:3px;}}
+
+  .custom-table{{
+    width:100%;
+    height:100%;
+    border-collapse:collapse;
+    font-size:13px;
+    text-align:center;
+  }}
+  .custom-table th{{
+    background:#0d1e36;
+    color:#7ec8e3;
+    padding:10px 6px;
+    font-weight:700;
+    font-size:12.5px;
+    border-bottom:2px solid #1e3a5f;
+    position:sticky;
+    top:0;
+    z-index:2;
+    white-space:nowrap;
+  }}
+  .custom-table td{{
+    padding:9.5px 6px;
+    border-bottom:1px solid #14253b;
+    color:#d8e8f2;
+    vertical-align:middle;
+  }}
+  .custom-table tr:hover{{background:rgba(30,58,95,0.3);}}
+
+  /* 위기경보 뱃지 스타일 */
+  .alert-badge{{display:inline-block;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:800;letter-spacing:0.5px;}}
+  .alert-관심{{background:rgba(42,157,143,0.22);color:#52b788;border:1px solid #2a9d8f;}}
+  .alert-주의{{background:rgba(230,184,0,0.22);color:#ffd166;border:1px solid #e6b800;}}
+  .alert-경계{{background:rgba(224,112,32,0.22);color:#f4a261;border:1px solid #e07020;}}
+  .alert-심각1{{background:rgba(230,57,70,0.25);color:#ff6b6b;border:1px solid #e63946;}}
+  .alert-해제{{background:rgba(139,155,170,0.22);color:#c3ced8;border:1px solid #8b9baa;}}
+
+  /* 숫자 데이터 강조 색상 */
+  .val-none{{color:#6b8fa8;font-weight:500;}}
+  .val-pre{{color:#52b788;font-weight:700;}}
+  .val-adv{{color:#7ec8e3;font-weight:700;}}
+  .val-warn{{color:#ff6b6b;font-weight:800;font-size:14px;}}
+
+  /* 현재 위기경보 상태 행 하이라이트 */
+  .row-current{{
+    background:rgba(230,57,70,0.2) !important;
+  }}
+  .row-current td{{
+    border-top:1px solid rgba(230,57,70,0.5);
+    border-bottom:1px solid rgba(230,57,70,0.5);
+    font-weight:800;
+  }}
+  /* 해제 상태의 현재 행: 붉은색 대신 회색 */
+  .row-current.row-lifted{{background:rgba(139,155,170,0.2) !important;}}
+  .row-current.row-lifted td{{border-top:1px solid rgba(139,155,170,0.5);border-bottom:1px solid rgba(139,155,170,0.5);}}
+  .row-current.row-lifted .tag-now{{background:#8b9baa;color:#ffffff;}}
+  .tag-now{{
+    display:inline-block;
+    font-size:9.5px;
+    padding:1px 5px;
+    border-radius:3px;
+    background:#e63946;
+    color:#ffffff;
+    font-weight:800;
+    margin-left:4px;
+    vertical-align:middle;
+  }}
+
+  /* 2~3행 차트 래퍼 */
+  .damage-box .chart-wrap{{position:relative;flex:1;min-height:260px;width:100%;}}
+
+  /* 지역별 피해 추이 팝업 패널 */
+  .region-trend-overlay{{
+    display:none;
+    position:fixed;
+    inset:0;
+    background:rgba(4,10,20,0.6);
+    z-index:500;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+  }}
+  .region-trend-overlay.active{{display:flex;}}
+  .region-trend-modal{{
+    background:#0d1e36;
+    border:1px solid #23476f;
+    border-radius:12px;
+    width:100%;
+    max-width:820px;
+    max-height:86vh;
+    display:flex;
+    flex-direction:column;
+    box-shadow:0 12px 40px rgba(0,0,0,0.45);
+  }}
+  .region-trend-head{{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:14px 20px;
+    border-bottom:1px solid #1a3353;
+  }}
+  .region-trend-head h3{{font-size:15px;font-weight:700;color:#e8f4f8;display:flex;align-items:center;gap:8px;margin:0;}}
+  .region-trend-head h3::before{{content:'';display:inline-block;width:4px;height:14px;background:#f4a261;border-radius:2px;}}
+  .region-trend-close{{
+    background:#162e4a;
+    border:1px solid #23476f;
+    color:#b8d8e8;
+    width:28px;height:28px;
+    border-radius:6px;
+    cursor:pointer;
+    font-size:14px;
+    line-height:1;
+  }}
+  .region-trend-close:hover{{background:#1e3a5f;color:#fff;}}
+  .region-trend-body{{padding:16px 20px 20px;flex:1;min-height:0;display:flex;flex-direction:column;}}
+  .region-trend-body .chart-wrap{{position:relative;flex:1;min-height:320px;width:100%;}}
+  .region-trend-hint{{font-size:11.5px;color:#6b8fa8;margin-top:8px;text-align:center;}}
+  .region-trend-empty{{color:#6b8fa8;font-size:13px;text-align:center;padding:40px 0;}}
+  #chartRegionSpecies2026{{cursor:pointer;}}
+
+  /* 지도 타일 이음새(격자선) 제거: 타일 가장자리 반투명 픽셀이 겹칠 때 밝기를 합산해 틈을 메움 (Chrome/Edge/Safari) */
+  img.leaflet-tile{{mix-blend-mode:plus-lighter;}}
+  .leaflet-container{{background:#0a1628;}}
+
+  /* ── 저수온/고수온 모드 전환 ── */
+  .hdr-right{{display:flex;align-items:center;gap:14px;}}
+  .temp-mode-toggle{{display:flex;gap:3px;background:#071220;border:1px solid #1e3a5f;border-radius:16px;padding:3px;}}
+  .temp-mode-btn{{appearance:none;border:none;outline:none;cursor:pointer;font-size:11.5px;font-weight:600;color:#6b8fa8;background:transparent;border-radius:13px;padding:5px 13px;white-space:nowrap;transition:background .15s,color .15s;}}
+  .temp-mode-btn:hover{{color:#e8f4f8;}}
+  .temp-mode-btn[data-mode="low"].active{{background:#1f5fd0;color:#fff;}}
+  .temp-mode-btn[data-mode="high"].active{{background:#e0562a;color:#fff;}}
+  body.mode-low .hi-only{{display:none !important;}}
+  body.mode-high .lo-only{{display:none !important;}}
+  .stat-bar .lb1{{color:#3fd0e6;font-weight:700;}}
+  .stat-bar .lb2{{color:#2f6bff;font-weight:700;}}
+  .stat-bar .lb3{{color:#a63cff;font-weight:700;}}
+  .stat-bar .lcnt{{margin-left:auto;padding-left:14px;}}
+  .stat-bar .legend-row{{margin-bottom:2px;}}
+  .empty-note{{color:#6b8fa8;font-size:13px;text-align:center;}}
+  @media (max-width:700px) {{
+    header{{flex-wrap:wrap;}}
+    .hdr-right{{width:100%;justify-content:space-between;padding:4px 0;}}
+  }}
+  /* ── 모바일 최적화: 범례 박스 압축 + 탭하면 접기 ── */
+  .sb-head{{display:none;}}
+  @supports (height:100dvh) {{ body{{height:100dvh;}} }}
+  @media (max-width:600px) {{
+    .stat-bar .sb-head{{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:#6b8fa8;cursor:pointer;line-height:1.4;margin-bottom:3px;}}
+    #panel-0 .stat-bar,#panel-1 .stat-bar{{font-size:10.5px;padding:5px 8px;line-height:1.4;top:50px;}}
+    #panel-0 .stat-bar{{top:96px;}}
+    #panel-0 .stat-bar .legend-row,#panel-1 .stat-bar .legend-row{{gap:5px;margin-bottom:1px;}}
+    #panel-0 .stat-bar .legend-dot,#panel-1 .stat-bar .legend-dot{{width:9px;height:9px;border-width:1.5px;}}
+    .stat-bar .lcnt{{padding-left:6px;}}
+    .stat-bar .lbl{{font-size:10px;}}
+    .stat-bar.collapsed{{padding:4px 8px;}}
+    .stat-bar.collapsed .legend-row,.stat-bar.collapsed .sb-info{{display:none;}}
+    .stat-bar.collapsed .sb-head{{margin-bottom:0;}}
+  }}
+  /* ── Astryx neutral(다크) 느낌 덮어쓰기: 이 블록을 지우면 원래 디자인 ── */
+  body,.leaflet-container{{background:#1b1b1b;color:#fff;}}
+  header{{background:#262626;border-bottom:1px solid #ffffff1a;}}
+  .tab-btn,.tab-sub,.meta,.temp-mode-btn,.stat-bar .lbl,.legend h4{{color:#9e9e9e;}}
+  .tab-btn{{margin-bottom:-1px;border-bottom-width:2px;}}
+  .tab-btn:hover,.tab-btn.active{{color:#fff;}}
+  .tab-btn.active{{border-bottom-color:#f1f1f1;}}
+  .tab-btn.active .tab-sub{{color:#d4d4d4;}}
+  .meta b,.stat-bar .val{{color:#fff;}}
+  .temp-mode-toggle,.basemap-btn-group{{background:#1b1b1b;border:1px solid #ffffff1a;border-radius:12px;}}
+  .temp-mode-btn,.basemap-btn{{border-radius:8px;}}
+  .basemap-btn{{color:#d4d4d4;}}
+  .basemap-btn.active{{background:#f1f1f1;color:#1b1b1b;}}
+  .stat-bar,.legend,.farm-search,.contour-msg,.special-legend-hint,.no-coord-box,.contour-traffic-badge,.damage-box,.region-trend-modal{{background:#262626;border:1px solid #ffffff1a;border-radius:12px;color:#fff;box-shadow:0 2px 8px #0003;}}
+  .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle,.farm-gps{{background:#262626;border-color:#ffffff1a;color:#d4d4d4;}}
+  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover,.special-toggle:hover{{border-color:#777;color:#fff;}}
+  .water-info-toggle.active,.farm-toggle.active,.contour-toggle.active{{background:#f1f1f1;border-color:#f1f1f1;color:#1b1b1b;box-shadow:none;}}
+  .custom-popup .leaflet-popup-content-wrapper,.farm-popup .leaflet-popup-content-wrapper{{background:#262626;border-color:#ffffff1a;border-radius:12px;}}
+  .custom-popup .leaflet-popup-tip,.farm-popup .leaflet-popup-tip{{background:#262626;}}
+  .popup-sea,.nc-item,.badge-tag{{background:#303030;border-color:#ffffff1a;color:#d4d4d4;border-radius:8px;}}
+  .popup-row,.popup-rank,.farm-popup-row b,.farm-search-count,.farm-search-item span,.nc-label{{color:#d4d4d4;}}
+  .farm-search-row input{{background:#1b1b1b;border-color:#777;border-radius:8px;color:#fff;}}
+  .farm-search-row button{{background:#f1f1f1;border-color:#f1f1f1;border-radius:8px;color:#1b1b1b;}}
+  .farm-search-item,.region-trend-close{{background:#303030;border-color:#ffffff1a;border-radius:8px;}}
+  .farm-search-item:hover,.region-trend-close:hover{{background:#3a3a3a;border-color:#777;}}
+  .map-box-inner,.table-box-inner{{background:#1b1b1b;border-color:#ffffff1a;border-radius:8px;}}
+  .card-header,.region-trend-head,.custom-table td{{border-color:#ffffff1a;}}
+  .card-header h3::before,.region-trend-head h3::before{{display:none;}}
+  .custom-table th{{background:#262626;color:#9e9e9e;border-bottom-color:#525252;}}
+  .custom-table td{{color:#fff;}}
+  .custom-table tr:hover{{background:#ffffff0d;}}
+  .table-scroll::-webkit-scrollbar-thumb{{background:#525252;}}
+</style>
+<style>
+/* 좌측 메뉴 */
+@media all{{
+ body{{flex-direction:row;}}
+ header{{width:256px;min-height:0;height:100vh;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:16px;padding:20px 12px;border-bottom:0;border-right:1px solid #ffffff1a;background:#141414;overflow-y:auto;}}
+ .side-only{{display:block;}}
+ .side-title{{font-size:16px;font-weight:700;padding:0 10px 4px;}}
+ .side-label{{font-size:11px;color:#777;padding:0 10px;margin-bottom:-10px;}}
+ .tab-bar-inline{{flex-direction:column;gap:4px;}}
+ header .tab-btn{{flex:none;text-align:left;padding:11px 12px;margin:0;border:1px solid transparent;border-radius:10px;display:flex;justify-content:space-between;align-items:center;font-size:13.5px;}}
+ header .tab-btn.active{{background:#262626;border-color:#ffffff1a;}}
+ header .tab-sub{{display:inline;font-size:11px;}}
+ .hdr-right{{display:contents;}}
+ .temp-mode-toggle{{order:-1;}}
+ .temp-mode-btn{{flex:1;padding:8px;}}
+ header .side-title{{order:-2;}}
+ .meta{{order:9;margin-top:auto;white-space:normal;text-align:left;padding:12px 10px 0;border-top:1px solid #ffffff1a;line-height:1.7;}}
+ #side-legend .stat-bar{{position:static!important;background:transparent;border:0;box-shadow:none;padding:4px 10px;font-size:12.5px;line-height:2;}}
+ .map-panel{{height:100vh;min-width:0;}}
+ .damage-panel{{height:100vh;min-height:0;min-width:0;padding:24px;}}
+}}
+</style>
+<style>
+/* 메뉴 접기 버튼 */
+#side-btn{{position:fixed;top:10px;left:266px;z-index:1600;width:40px;height:40px;display:flex;align-items:center;justify-content:center;background:#262626;border:1px solid #ffffff1a;border-radius:10px;color:#d4d4d4;cursor:pointer;box-shadow:0 2px 8px #0005;transition:left .2s;}}
+#side-btn:hover{{color:#fff;border-color:#777;}}
+#side-btn svg{{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;}}
+body header{{transition:margin-left .2s,transform .2s,visibility .2s;flex-shrink:0;}}
+body.side-closed header{{margin-left:-256px;visibility:hidden;}}
+body.side-closed #side-btn{{left:10px;}}
+body .map-panel .basemap-btn-group{{left:60px;}}
+body:not(.side-closed) .map-panel .basemap-btn-group{{left:60px;}}
+body .damage-panel{{padding-top:60px;}}
+#side-dim{{display:none;}}
+#side-legend .stat-bar .sb-head{{display:none;}}
+#side-legend .stat-bar.collapsed .legend-row{{display:flex;}}
+#side-legend .stat-bar.collapsed .sb-info{{display:block;}}
+@media (max-width:700px){{
+ body header{{position:fixed;left:0;top:0;bottom:0;height:auto;width:256px;z-index:1550;padding:16px 12px;row-gap:14px;}}
+ body.side-closed header{{margin-left:0;transform:translateX(-100%);}}
+ body header .tab-bar-inline{{order:0;width:100%;}}
+ body header .tab-btn{{flex:none;text-align:left;font-size:13.5px;padding:11px 12px;}}
+ body header .tab-sub{{display:inline;font-size:11px;margin:0;}}
+ body header .meta{{order:9;width:auto;font-size:11px;}}
+ #side-btn{{left:8px;top:7px;}}
+ body:not(.side-closed) #side-btn{{left:264px;}}
+ body:not(.side-closed) #side-dim{{display:block;position:fixed;inset:0;background:#0008;z-index:1500;}}
+ body .map-panel,body .damage-panel{{width:100%;height:100vh;height:100dvh;}}
+ body .map-panel .basemap-btn-group{{left:54px;top:7px;}}
+ body .map-action-controls{{flex-direction:column;top:56px;right:8px;}}
+ body .damage-panel{{padding:56px 10px 10px;}}
+ body .damage-box{{min-width:0;padding:12px;}}
+}}
+</style>
+<style>
+/* 손잡이형 메뉴 버튼 + 지도 위에 겹쳐 열리는 메뉴 */
+body header{{position:fixed;left:0;top:0;bottom:0;height:auto;z-index:1550;}}
+body.side-closed header{{margin-left:0;transform:translateX(-100%);}}
+body .map-panel,body .damage-panel{{width:100%;}}
+body #side-btn,body:not(.side-closed) #side-btn,body.side-closed #side-btn{{top:50%;transform:translateY(-50%);width:20px;height:64px;padding:0;border-radius:0 12px 12px 0;border-left:0;background:#3a3a3a;}}
+body #side-btn,body:not(.side-closed) #side-btn{{left:256px;}}
+body.side-closed #side-btn{{left:0;}}
+body #side-btn svg{{width:16px;height:16px;transition:transform .2s;}}
+body.side-closed #side-btn svg{{transform:rotate(180deg);}}
+body .map-panel .basemap-btn-group,body:not(.side-closed) .map-panel .basemap-btn-group{{left:10px;top:10px;}}
+body .map-panel .basemap-btn-group,body .farm-search,body .farm-gps,body .no-coord-box,body .contour-traffic-badge{{transition:margin-left .2s;}}
+@media (min-width:701px){{
+ body:not(.side-closed) .map-panel .basemap-btn-group,body:not(.side-closed) .farm-search,body:not(.side-closed) .farm-gps,body:not(.side-closed) .no-coord-box,body:not(.side-closed) .contour-traffic-badge{{margin-left:256px;}}
+ body .damage-panel{{padding:24px 24px 24px 32px;}}
+ body:not(.side-closed) .damage-panel{{padding-left:280px;}}
+}}
+@media (max-width:700px){{
+ body .damage-panel{{padding:10px 10px 10px 24px;}}
+}}
+</style>
+<style>
+@font-face{{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Light.ttf') format('truetype');font-weight:100 300;font-display:swap;}}
+@font-face{{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Regular.ttf') format('truetype');font-weight:400 500;font-display:swap;}}
+@font-face{{font-family:'KakaoSmall';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Small-Sans/fonts/KakaoSmallSans-Bold.ttf') format('truetype');font-weight:600 900;font-display:swap;}}
+@font-face{{font-family:'KakaoBig';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Big-Sans/fonts/KakaoBigSans-Bold.ttf') format('truetype');font-weight:600 700;font-display:swap;}}
+@font-face{{font-family:'KakaoBig';src:url('https://cdn.jsdelivr.net/gh/kakao/kakao-font@a1786bb0b7b21a8273e42fdd94d94eed09b34fce/Kakao-Big-Sans/fonts/KakaoBigSans-ExtraBold.ttf') format('truetype');font-weight:800 900;font-display:swap;}}
+body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
+.side-title,.card-header h3,.card-header h3 *{{font-family:'KakaoBig','Malgun Gothic',sans-serif!important;}}
+</style>
+<style>
+/* ── 저수온 범례: '최저 수온' 아래 최저수온 20개 지점 목록 ── */
+.low-rank{{margin-top:6px;border-top:1px solid #ffffff1a;padding-top:6px;}}
+.lr-head{{font-size:11px;color:#9e9e9e;line-height:1.6;margin-bottom:2px;}}
+.lr-list{{display:flex;flex-direction:column;gap:1px;max-height:330px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#525252 transparent;}}
+.lr-item{{display:flex;align-items:center;gap:7px;width:100%;padding:4px 6px;margin:0 -6px;border:0;border-radius:6px;background:transparent;color:#fff;font-size:12px;line-height:1.5;text-align:left;cursor:pointer;}}
+.lr-item:hover{{background:#ffffff12;}}
+.lr-item.active{{background:#f1f1f1;color:#1b1b1b;}}
+.lr-item.active .lr-no{{color:#525252;}}
+.lr-no{{color:#9e9e9e;font-size:11px;min-width:16px;text-align:right;flex-shrink:0;}}
+.lr-dot{{width:9px;height:9px;border-radius:50%;flex-shrink:0;}}
+.lr-name{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}}
+.lr-t{{font-weight:700;flex-shrink:0;}}
+#side-legend .stat-bar{{white-space:normal;}}
+</style>
+</head>
+<body class="mode-low">
+<header>
+  <div class="tab-bar-inline">
+    <button class="tab-btn active" onclick="switchTab(0)">금일수온 <span class="tab-sub">00~13시 평균</span></button>
+    <button class="tab-btn" onclick="switchTab(1)">최근관측온도 <span class="tab-sub">{latest_obs_time} 기준</span></button>
+    <button class="tab-btn" onclick="switchTab(2)">피해현황</button>
+  </div>
+  <div class="hdr-right">
+    <div class="meta" id="hdr-meta">{TODAY} · {generated_at[:5]} &nbsp;|&nbsp; 수신 <b>{recv_cnt}</b>/{total_cnt}</div>
+    <div class="temp-mode-toggle" role="group" aria-label="수온 구분">
+      <button type="button" class="temp-mode-btn active" data-mode="low" onclick="setTempMode('low')">저수온</button>
+      <button type="button" class="temp-mode-btn" data-mode="high" onclick="setTempMode('high')">고수온</button>
+    </div>
+  </div>
+</header>
+
+<div class="map-panel active" id="panel-0">
+  <div id="map0" style="width:100%;height:100%;"></div>
+  <div class="basemap-btn-group" id="basemap-btns-0" aria-label="배경지도 선택">
+    <button type="button" class="basemap-btn" data-mode="night" onclick="setBasemap(0,'night')">흑색지도</button>
+    <button type="button" class="basemap-btn" data-mode="white" onclick="setBasemap(0,'white')">백색지도</button>
+    <button type="button" class="basemap-btn" data-mode="satellite" onclick="setBasemap(0,'satellite')">영상지도</button>
+  </div>
+  <div class="stat-bar hi-only" id="sb0">
+    <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e63946;border-color:#ff8fa3"></div> 28.0°C 이상&nbsp;<span class="val lcnt">{hb28}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e07020;border-color:#ffb74d"></div> 27.0 ~ 27.9°C&nbsp;<span class="val lcnt">{hb27}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e6b800;border-color:#ffd166"></div> 25.0 ~ 26.9°C&nbsp;<span class="val lcnt">{hb25}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#2d9e2d;border-color:#7ed87e"></div> 24.0 ~ 24.9°C&nbsp;<span class="val lcnt">{hb24}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 23.9°C 이하&nbsp;<span class="val lcnt">{hb23}개소</span></div>
+    <div class="sb-info"><span class="lbl">최고 수온</span>&nbsp;<span class="val">{global_max}°C</span></div>
+  </div>
+  <div class="stat-bar lo-only" id="sb0-low">
+    <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 5.0°C 이하&nbsp;<span class="val lcnt">{lb5_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 5.1 ~ 7.0°C&nbsp;<span class="val lcnt">{lb7_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#3fd0e6;border-color:#a8f0fa"></div> 7.1 ~ 8.0°C&nbsp;<span class="val lcnt">{lb10_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 8.1°C 이상&nbsp;<span class="val lcnt">{lbover_cnt}개소</span></div>
+    <div class="sb-info"><span class="lbl">최저 수온</span>&nbsp;<span class="val">{min_temp}°C</span><div class="low-rank" id="low-rank-0"></div></div>
+  </div>
+  {nc_avg_html}
+  <div class="map-action-controls" aria-label="지도 제어">
+    <button class="water-info-toggle" id="water-info-toggle" type="button" aria-label="수온 마커 표시 온오프" title="수온 표시 온/오프">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a2.5 2.5 0 0 0-2.5 2.5v9.2a4.5 4.5 0 1 0 5 0V5.5A2.5 2.5 0 0 0 12 3z"></path><path d="M12 7v9M9.5 17.2h5"></path></svg>
+    </button>
+    <button class="farm-toggle" id="farm-toggle" type="button" aria-label="양식장 표시" title="양식장 표시">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"></path><path d="M4 4l16 16M20 4L4 20M12 4v16M4 12h16"></path></svg>
+    </button>
+    <button class="contour-toggle" id="contour-toggle" type="button" aria-label="수심 표시" title="수심 숫자 표시">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path><path d="M2 12c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path><path d="M2 18c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path></svg>
+    </button>
+    <button class="special-toggle hi-only" id="special-toggle" type="button" aria-label="특이지점 표시" title="특이지점 표시 (3일 연속 28℃ 이상 / 인접 관측소와 5℃ 이상 차이)">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 4a2 2 0 0 0-2 2v8.2a3.5 3.5 0 1 0 4 0V6a2 2 0 0 0-2-2z"></path>
+        <path d="M12 8.5v6"></path>
+        <circle cx="5.2" cy="4.8" r="1.3"></circle>
+        <path d="M5.2 2.1v1M5.2 6.5v1M2.5 4.8h1M6.9 4.8h1M3.2 2.8l.75.75M6.05 6.05l.75.75M6.8 2.8l-.75.75M3.95 6.05l-.75.75"></path>
+        <path d="M18.8 2.6v5.2M16.5 3.8l4.6 2.6M21.1 3.8l-4.6 2.6"></path>
+      </svg>
+    </button>
+  </div>
+  <div class="special-legend-hint hi-only" id="special-legend-hint">
+    <div class="legend-row"><div class="legend-dot" style="background:#ff0000"></div> 3일 연속 28℃ 이상</div>
+    <div class="legend-row"><div class="legend-dot" style="background:#0019F4"></div> 인접 관측소와 5℃↑ 차이</div>
+    <div class="legend-row"><div class="legend-dot" style="background:#8a8a8a"></div> 특이사항 없음</div>
+  </div>
+  <div class="farm-search" id="farm-search" role="search">
+    <div class="farm-search-row">
+      <input id="farm-search-input" type="text" placeholder="양식번호 입력" autocomplete="off" aria-label="양식번호 입력">
+      <button id="farm-search-button" type="button">검색</button>
+    </div>
+    <div class="farm-search-results" id="farm-search-results"></div>
+  </div>
+  <button class="farm-gps" id="farm-gps" type="button" aria-label="내 위치 표시" title="내 위치 표시">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path></svg>
+  </button>
+</div>
+
+<div class="map-panel" id="panel-1">
+  <div id="map1" style="width:100%;height:100%;"></div>
+  <div class="basemap-btn-group" id="basemap-btns-1" aria-label="배경지도 선택">
+    <button type="button" class="basemap-btn" data-mode="night" onclick="setBasemap(1,'night')">흑색지도</button>
+    <button type="button" class="basemap-btn" data-mode="white" onclick="setBasemap(1,'white')">백색지도</button>
+    <button type="button" class="basemap-btn" data-mode="satellite" onclick="setBasemap(1,'satellite')">영상지도</button>
+  </div>
+  <div class="stat-bar hi-only" id="sb1">
+    <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e63946;border-color:#ff8fa3"></div> 28.0°C 이상&nbsp;<span class="val lcnt">{lhb28}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e07020;border-color:#ffb74d"></div> 27.0 ~ 27.9°C&nbsp;<span class="val lcnt">{lhb27}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#e6b800;border-color:#ffd166"></div> 25.0 ~ 26.9°C&nbsp;<span class="val lcnt">{lhb25}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 24.9°C 이하&nbsp;<span class="val lcnt">{lhb_low}개소</span></div>
+    <div class="sb-info"><span class="lbl">최고 수온</span>&nbsp;<span class="val">{last_max}°C</span></div>
+  </div>
+  <div class="stat-bar lo-only" id="sb1-low">
+    <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 5.0°C 이하&nbsp;<span class="val lcnt">{llb5_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 5.1 ~ 7.0°C&nbsp;<span class="val lcnt">{llb7_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#3fd0e6;border-color:#a8f0fa"></div> 7.1 ~ 8.0°C&nbsp;<span class="val lcnt">{llb10_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 8.1°C 이상&nbsp;<span class="val lcnt">{llbover_cnt}개소</span></div>
+    <div class="sb-info"><span class="lbl">최저 수온</span>&nbsp;<span class="val">{last_min}°C</span><div class="low-rank" id="low-rank-1"></div></div>
+  </div>
+  {nc_last_html}
+</div>
+
+<div class="damage-panel" id="panel-2">
+  <!-- 1행 좌측: 특보 발표 현황 (해역도) -->
+  <div class="damage-box top-card hi-only">
+    <div class="card-header">
+      <h3>2026년 고수온 특보 발표 현황</h3>
+    </div>
+    <div class="map-box-inner">
+      <img src="{img_src}" alt="고수온 특보 해역도">
+    </div>
+  </div>
+
+  <!-- 1행 우측: 위기경보 추이 -->
+  <div class="damage-box top-card hi-only">
+    <div class="card-header">
+      <h3>2026년 고수온 위기경보 추이</h3>
+    </div>
+    <div class="table-box-inner">
+      <div class="table-scroll">
+        <table class="custom-table">
+          <thead>
+            <tr>
+              <th style="width:18%;">위기경보</th>
+              <th style="width:14%;">날짜</th>
+              <th style="width:17%;">미발표</th>
+              <th style="width:17%;">예비특보</th>
+              <th style="width:17%;">주의보</th>
+              <th style="width:17%;">경보</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="alert-badge alert-관심">관심</span></td>
+              <td><b>05.15</b></td>
+              <td><span class="val-none">35</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-주의">주의</span></td>
+              <td><b>07.14</b></td>
+              <td><span class="val-none">14</span></td>
+              <td><span class="val-pre">21</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-주의">주의</span></td>
+              <td><b>07.16</b></td>
+              <td><span class="val-none">10</span></td>
+              <td><span class="val-pre">22</span></td>
+              <td><span class="val-adv">3</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-경계">경계</span></td>
+              <td><b>07.21</b></td>
+              <td><span class="val-none">10</span></td>
+              <td><span class="val-pre">17</span></td>
+              <td><span class="val-adv">8</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-경계">경계</span></td>
+              <td><b>07.27</b></td>
+              <td><span class="val-none">10</span></td>
+              <td><span class="val-pre">11</span></td>
+              <td><span class="val-adv">8</span></td>
+              <td><span class="val-warn">6</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>07.30</b></td>
+              <td><span class="val-none">4</span></td>
+              <td><span class="val-pre">7</span></td>
+              <td><span class="val-adv">18</span></td>
+              <td><span class="val-warn">8</span></td>
+            </tr>
+           <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>08.03</b></td>
+              <td><span class="val-none">4</span></td>
+              <td><span class="val-pre">4</span></td>
+              <td><span class="val-adv">10</span></td>
+              <td><span class="val-warn">17</span></td>
+            </tr>
+            <!-- 08.10 일반 행으로 변경 -->
+            <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>08.10</b></td>
+              <td><span class="val-none">1</span></td>
+              <td><span class="val-pre">3</span></td>
+              <td><span class="val-adv">11</span></td>
+              <td><span class="val-warn">20</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>08.24</b></td>
+              <td><span class="val-none">1</span></td>
+              <td><span class="val-pre">3</span></td>
+              <td><span class="val-adv">4</span></td>
+              <td><span class="val-warn">27</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>09.08</b></td>
+              <td><span class="val-none">1</span></td>
+              <td><span class="val-pre">4</span></td>
+              <td><span class="val-adv">5</span></td>
+              <td><span class="val-warn">25</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-심각1">심각1</span></td>
+              <td><b>09.11</b></td>
+              <td><span class="val-none">1</span></td>
+              <td><span class="val-pre">4</span></td>
+              <td><span class="val-adv">30</span></td>
+              <td><span class="val-warn">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-경계">경계</span></td>
+              <td><b>09.17</b></td>
+              <td><span class="val-none">1</span></td>
+              <td><span class="val-pre">25</span></td>
+              <td><span class="val-adv">9</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr>
+              <td><span class="alert-badge alert-경계">경계</span></td>
+              <td><b>09.22</b></td>
+              <td><span class="val-none">25</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-adv">10</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+            <tr class="row-current row-lifted">
+              <td><span class="alert-badge alert-해제">해제</span><span class="tag-now">현재</span></td>
+              <td><b style="color:#c3ced8;">09.30</b></td>
+              <td><span class="val-none">35</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-none">0</span></td>
+              <td><span class="val-none">0</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2행 좌측: 일자별 누계 피해 추이 -->
+  <div class="damage-box hi-only">
+    <div class="card-header">
+      <h3>2026년 일자별 고수온 누계 피해 추이</h3>
+      <span class="badge-tag">{hwpx_labels[0] if hwpx_labels else '07.29'} ~ {latest_date_str}</span>
+    </div>
+    <div class="chart-wrap"><canvas id="chartDaily2026"></canvas></div>
+  </div>
+
+  <!-- 2행 우측: 지역별·품종별 누계 피해액 -->
+  <div class="damage-box hi-only">
+    <div class="card-header">
+      <h3>2026년 지역별·품종별 누계 피해액</h3>
+      <span class="badge-tag">{latest_date_str} 기준 (총 {latest_total_eok:.2f}억)</span>
+    </div>
+    <div class="chart-wrap"><canvas id="chartRegionSpecies2026"></canvas></div>
+    <div class="region-trend-hint">막대를 클릭하면 해당 지역의 일자별 피해 추이를 볼 수 있습니다</div>
+  </div>
+
+  <!-- ══ [저수온] 1~2행 (데이터 집계 전: 비워둠) ══ -->
+  <div class="damage-box top-card lo-only">
+    <div class="card-header">
+      <h3>2026년 저수온 특보 발표 현황</h3>
+    </div>
+    <div class="map-box-inner"><span class="empty-note">저수온 특보 발표 데이터 없음</span></div>
+  </div>
+
+  <div class="damage-box top-card lo-only">
+    <div class="card-header">
+      <h3>2026년 저수온 위기경보 추이</h3>
+    </div>
+    <div class="table-box-inner">
+      <div class="table-scroll">
+        <table class="custom-table">
+          <thead>
+            <tr>
+              <th style="width:18%;">위기경보</th>
+              <th style="width:14%;">날짜</th>
+              <th style="width:17%;">미발표</th>
+              <th style="width:17%;">예비특보</th>
+              <th style="width:17%;">주의보</th>
+              <th style="width:17%;">경보</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td colspan="6"><span class="empty-note">데이터 없음</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="damage-box lo-only">
+    <div class="card-header">
+      <h3>2026년 일자별 저수온 누계 피해 추이</h3>
+    </div>
+    <div class="chart-wrap" style="display:flex;align-items:center;justify-content:center;"><span class="empty-note">저수온 피해 데이터 없음</span></div>
+  </div>
+
+  <div class="damage-box lo-only">
+    <div class="card-header">
+      <h3>2026년 지역별·품종별 저수온 누계 피해액</h3>
+    </div>
+    <div class="chart-wrap" style="display:flex;align-items:center;justify-content:center;"><span class="empty-note">저수온 피해 데이터 없음</span></div>
+  </div>
+
+  <!-- 3행 좌측: 연도별 고수온 피해 추이 -->
+  <div class="damage-box">
+    <div class="card-header">
+      <h3>연도별 고수온 피해 추이 (2017~2025)</h3>
+      <span class="badge-tag">역대 피해 통계</span>
+    </div>
+    <div class="chart-wrap"><canvas id="chartHigh"></canvas></div>
+  </div>
+
+  <!-- 3행 우측: 연도별 저수온 피해 추이 -->
+  <div class="damage-box">
+    <div class="card-header">
+      <h3>연도별 저수온 피해 추이 (2018~2026)</h3>
+      <span class="badge-tag">역대 피해 통계</span>
+    </div>
+    <div class="chart-wrap"><canvas id="chartLow"></canvas></div>
+  </div>
+</div>
+
+<!-- 지역 클릭 시 뜨는 일자별 피해 추이 팝업 -->
+<div class="region-trend-overlay" id="regionTrendOverlay" onclick="if(event.target===this) closeRegionTrend()">
+  <div class="region-trend-modal">
+    <div class="region-trend-head">
+      <h3 id="regionTrendTitle">지역 피해 추이</h3>
+      <button class="region-trend-close" onclick="closeRegionTrend()">✕</button>
+    </div>
+    <div class="region-trend-body">
+      <div class="chart-wrap"><canvas id="chartRegionTrend"></canvas></div>
+      <div id="regionTrendEmpty" class="region-trend-empty" style="display:none;">아직 이 지역의 일자별 세부 내역이 쌓이지 않았습니다. 매일 대시보드를 갱신하면 추이가 누적됩니다.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const metaText = [
+  `{TODAY} · {generated_at[:5]} &nbsp;|&nbsp; 수신 <b>{recv_cnt}</b>/{total_cnt}`,
+  `{TODAY} · {generated_at[:5]} &nbsp;|&nbsp; 수신 <b>{recv_last}</b>/{total_cnt}`,
+  `피해현황 대시보드 &nbsp;|&nbsp; 기준: <b>{latest_date_str}</b>`
+];
+const panels = document.querySelectorAll('.map-panel, .damage-panel');
+const tabBtns = document.querySelectorAll('.tab-btn');
+const hdrMeta = document.getElementById('hdr-meta');
+let mapsInited = [false, false];
+let chartsInited = false;
+
+function switchTab(idx) {{
+  panels.forEach((p,i) => p.classList.toggle('active', i===idx));
+  tabBtns.forEach((b,i) => b.classList.toggle('active', i===idx));
+  hdrMeta.innerHTML = metaText[idx] || metaText[0];
+  document.body.style.overflow = (idx === 2) ? 'auto' : 'hidden';
+  if (idx === 2) {{
+    if (!chartsInited) {{ initDamageCharts(); chartsInited = true; }}
+    // 현재 행(row-current)이 보이도록 테이블 스크롤 이동
+    setTimeout(function() {{
+      const currentRow = document.querySelector('.row-current');
+      if (currentRow) {{
+        currentRow.scrollIntoView({{ block: 'nearest', behavior: 'smooth' }});
+      }}
+    }}, 80);
+    return;
+  }}
+  if (!mapsInited[idx]) {{ initMap(idx); mapsInited[idx] = true; }}
+  else if (maps[idx]) {{ maps[idx].invalidateSize(); }}
+}}
+
+const maps = [null, null];
+
+// ── 금일 수온 탭: 특이지점 레이어 ──
+let specialLayerGroup = null;
+let specialModeActive = false;
+let baseLayerGroup0 = null;
+
+function setSpecialMode(active) {{
+  const map = maps[0];
+  if (!map || !specialLayerGroup) return;
+  specialModeActive = active;
+  document.getElementById('special-toggle')?.classList.toggle('active', active);
+  document.getElementById('special-toggle')?.setAttribute('aria-pressed', String(active));
+  document.getElementById('special-legend-hint')?.classList.toggle('show', active);
+  if (active) {{
+    if (baseLayerGroup0 && map.hasLayer(baseLayerGroup0)) map.removeLayer(baseLayerGroup0);
+    if (!map.hasLayer(specialLayerGroup)) specialLayerGroup.addTo(map);
+    if (farmLegendControl && farmLegendControl.getContainer) {{
+      const c = farmLegendControl.getContainer();
+      if (c) c.style.display = 'none';
+    }}
+  }} else {{
+    if (map.hasLayer(specialLayerGroup)) map.removeLayer(specialLayerGroup);
+    if (baseLayerGroup0 && waterInfoVisible && !map.hasLayer(baseLayerGroup0)) baseLayerGroup0.addTo(map);
+    if (farmLegendControl && farmLegendControl.getContainer) {{
+      const c = farmLegendControl.getContainer();
+      if (c) c.style.display = '';
+    }}
+  }}
+}}
+
+// ── 금일 수온 탭: 양식장 레이어 및 검색/GPS ──
+const FARM_OFFSET = {{lat:-0.0023963963963963965, lng:0.002600511929058334}};
+const FARM_CATEGORY_META = {{
+  fish: {{label:'어류', color:'#2e86de'}},
+  shellfish: {{label:'패류', color:'#e67e22'}},
+  seaweed: {{label:'해조류', color:'#27ae60'}},
+  mixed: {{label:'복합/기타', color:'#8e44ad'}}
+}};
+let farmModeActive = false;
+let farmLayer = null;
+let farmRenderer = null;
+let farmLegendControl = null;
+let farmGpsWatchId = null;
+let farmGpsState = null;
+let waterInfoVisible = true;
+
+function farmEscape(value) {{
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[ch]));
+}}
+
+function farmFormatDate(ymd) {{
+  if (!ymd || String(ymd).length !== 8) return ymd || '-';
+  const s = String(ymd);
+  return `${{s.slice(0,4)}}.${{s.slice(4,6)}}.${{s.slice(6,8)}}`;
+}}
+
+function farmPopupHtml(properties) {{
+  const p = properties || {{}};
+  const meta = FARM_CATEGORY_META[p.cat] || FARM_CATEGORY_META.mixed;
+  return `<div class="farm-popup-card">
+    <div class="farm-popup-tag" style="background:${{meta.color}}">${{meta.label}}</div>
+    <div class="farm-popup-title">${{farmEscape(p.lcns_no || '(면허번호 미상)')}}</div>
+    <div class="farm-popup-row"><b>양식물:</b> ${{farmEscape(p.farm_knd || '-')}}</div>
+    <div class="farm-popup-row"><b>어업종류:</b> ${{farmEscape(p.fids_knd || '-')}}${{p.fids_mthd ? ' / ' + farmEscape(p.fids_mthd) : ''}}</div>
+    <div class="farm-popup-row"><b>면적:</b> ${{farmEscape(p.area ?? '-')}} ha</div>
+    <div class="farm-popup-row"><b>주소:</b> ${{farmEscape(p.addr || '-')}} (${{farmEscape(p.sgg_nm || '-')}})</div>
+    <div class="farm-popup-row"><b>면허기간:</b> ${{farmFormatDate(p.lcns_bgng)}} ~ ${{farmFormatDate(p.lcns_end)}}</div>
+  </div>`;
+}}
+
+function ensureFarmLayer() {{
+  const map = maps[0];
+  const farms = window.AQUACULTURE_FARMS_GEOJSON;
+  if (!map || !farms || !Array.isArray(farms.features)) {{
+    window.alert('양식장 데이터를 불러오지 못했습니다. aquaculture_farms.js 파일이 수온 HTML과 같은 폴더에 있는지 확인해주세요.');
+    return false;
+  }}
+  if (farmLayer) return true;
+
+  const pane = map.getPane('farm-pane') || map.createPane('farm-pane');
+  pane.style.zIndex = '650';
+  pane.style.pointerEvents = 'auto';
+  const renderer = L.canvas({{pane:'farm-pane', padding:0.3}});
+  farmRenderer = renderer;
+  farmLayer = L.geoJSON(farms, {{
+    pane: 'farm-pane',
+    renderer: renderer,
+    coordsToLatLng: c => L.latLng(c[1] + FARM_OFFSET.lat, c[0] + FARM_OFFSET.lng),
+    style: feature => {{
+      const meta = FARM_CATEGORY_META[(feature.properties || {{}}).cat] || FARM_CATEGORY_META.mixed;
+      return {{color:meta.color, weight:1.2, fillColor:meta.color, fillOpacity:0.42, renderer:renderer}};
+    }},
+    onEachFeature: (feature, layer) => {{
+      layer.bindPopup(farmPopupHtml(feature.properties), {{className:'farm-popup', maxWidth:290}});
+      layer.on('mouseover', () => layer.setStyle({{weight:3, fillOpacity:0.72}}));
+      layer.on('mouseout', () => farmLayer && farmLayer.resetStyle(layer));
+    }}
+  }}).addTo(map);
+  return true;
+}}
+
+function clearFarmLayer() {{
+  const map = maps[0];
+  if (farmLayer && map) map.removeLayer(farmLayer);
+  if (farmRenderer && map) map.removeLayer(farmRenderer);
+  const pane = map?.getPane('farm-pane');
+  if (pane) {{
+    pane.replaceChildren();
+    pane.style.pointerEvents = 'none';
+  }}
+  farmLayer = null;
+  farmRenderer = null;
+}}
+
+function closeFarmSearch() {{
+  const results = document.getElementById('farm-search-results');
+  if (results) {{ results.innerHTML = ''; results.classList.remove('show'); }}
+}}
+
+function selectFarmFeature(feature) {{
+  if (!farmLayer || !maps[0]) return;
+  let targetLayer = null;
+  farmLayer.eachLayer(layer => {{ if (layer.feature === feature) targetLayer = layer; }});
+  if (!targetLayer) return;
+  const bounds = targetLayer.getBounds();
+  if (bounds.isValid()) maps[0].fitBounds(bounds, {{maxZoom:14, padding:[28,28]}});
+  targetLayer.bringToFront();
+  window.setTimeout(() => targetLayer.openPopup(), 250);
+}}
+
+function searchFarms() {{
+  const input = document.getElementById('farm-search-input');
+  const results = document.getElementById('farm-search-results');
+  const farms = window.AQUACULTURE_FARMS_GEOJSON;
+  if (!input || !results || !farms) return;
+  const query = input.value.trim().toLowerCase().replace(/\\s+/g, '');
+  closeFarmSearch();
+  if (!query) return;
+  const matches = farms.features.filter(feature => {{
+    const no = String((feature.properties || {{}}).lcns_no || '').trim().toLowerCase().replace(/\\s+/g, '');
+    return no.includes(query);
+  }});
+  results.classList.add('show');
+  if (!matches.length) {{
+    results.innerHTML = '<div class="farm-search-empty">해당 양식번호를 찾을 수 없습니다.</div>';
+    return;
+  }}
+  const shown = matches.slice(0, 50);
+  const note = matches.length > shown.length ? ` · 처음 ${{shown.length}}건 표시` : '';
+  results.innerHTML = `<div class="farm-search-count">검색결과 ${{matches.length}}건${{note}}</div>` + shown.map((feature, index) => {{
+    const p = feature.properties || {{}};
+    return `<button class="farm-search-item" type="button" data-farm-index="${{index}}"><strong>${{farmEscape(p.lcns_no || '(면허번호 미상)')}}</strong><span>${{farmEscape(p.farm_knd || '-')}} · ${{farmEscape(p.addr || p.sgg_nm || '-')}}</span></button>`;
+  }}).join('');
+  results.querySelectorAll('.farm-search-item').forEach(item => {{
+    item.addEventListener('click', () => {{ selectFarmFeature(shown[Number(item.dataset.farmIndex)]); closeFarmSearch(); }});
+  }});
+}}
+
+function stopFarmGps() {{
+  if (farmGpsWatchId !== null) navigator.geolocation.clearWatch(farmGpsWatchId);
+  farmGpsWatchId = null;
+  if (farmGpsState && maps[0]) {{
+    maps[0].removeLayer(farmGpsState.marker);
+    maps[0].removeLayer(farmGpsState.circle);
+  }}
+  farmGpsState = null;
+  document.getElementById('farm-gps')?.classList.remove('active');
+}}
+
+function toggleFarmGps() {{
+  const map = maps[0];
+  const button = document.getElementById('farm-gps');
+  if (!map || !button) return;
+  if (farmGpsWatchId !== null) {{ stopFarmGps(); return; }}
+  if (!navigator.geolocation) {{ window.alert('이 브라우저에서는 위치 정보 기능을 지원하지 않습니다.'); return; }}
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') {{ window.alert('위치 정보는 보안 연결(https)에서만 사용할 수 있습니다.'); return; }}
+  const pane = map.getPane('farm-gps-pane') || map.createPane('farm-gps-pane');
+  pane.style.zIndex = '675';
+  button.classList.add('active');
+  farmGpsWatchId = navigator.geolocation.watchPosition(
+    position => {{
+      const {{latitude, longitude, accuracy}} = position.coords;
+      if (!farmGpsState) {{
+        const marker = L.circleMarker([latitude, longitude], {{radius:8, weight:3, color:'#fff', fillColor:'#4a9fd8', fillOpacity:1, pane:'farm-gps-pane'}}).addTo(map);
+        const circle = L.circle([latitude, longitude], {{radius:accuracy, color:'#4a9fd8', weight:1, fillColor:'#4a9fd8', fillOpacity:0.14, pane:'farm-gps-pane'}}).addTo(map);
+        farmGpsState = {{marker, circle}};
+        map.setView([latitude, longitude], Math.max(map.getZoom(), 14));
+      }} else {{
+        farmGpsState.marker.setLatLng([latitude, longitude]);
+        farmGpsState.circle.setLatLng([latitude, longitude]).setRadius(accuracy);
+      }}
+    }},
+    () => {{ window.alert('현재 위치를 가져올 수 없습니다. 브라우저의 위치 권한을 확인해주세요.'); stopFarmGps(); }},
+    {{enableHighAccuracy:true, timeout:12000, maximumAge:5000}}
+  );
+}}
+
+function setWaterInfo(visible) {{
+  const map = maps[0];
+  waterInfoVisible = visible;
+  document.getElementById('water-info-toggle')?.classList.toggle('active', visible);
+  document.getElementById('water-info-toggle')?.setAttribute('aria-pressed', String(visible));
+  if (map && !specialModeActive && baseLayerGroup0) {{
+    if (visible) {{
+      if (!map.hasLayer(baseLayerGroup0)) baseLayerGroup0.addTo(map);
+    }} else {{
+      if (map.hasLayer(baseLayerGroup0)) map.removeLayer(baseLayerGroup0);
+    }}
+  }}
+}}
+
+function setFarmMode(active) {{
+  const map = maps[0];
+  if (!map) return;
+  if (active && !ensureFarmLayer()) return;
+  farmModeActive = active;
+  document.getElementById('farm-toggle')?.classList.toggle('active', active);
+  document.getElementById('farm-toggle')?.setAttribute('aria-pressed', String(active));
+  document.querySelector('#panel-0 .no-coord-box')?.classList.toggle('farm-hidden', active);
+  document.getElementById('farm-search')?.classList.toggle('visible', active);
+  document.getElementById('farm-gps')?.classList.toggle('visible', active);
+  if (!active) {{ clearFarmLayer(); closeFarmSearch(); stopFarmGps(); }}
+  window.requestAnimationFrame(() => map.invalidateSize());
+}}
+
+// ── 등심선(수심 컨투어) 레이어 ──
+// 공공데이터포털: 해양수산부 국립해양조사원_자연과학용 수심정보 조회
+// 참고: 이 API는 브라우저(클라이언트)에서 직접 호출합니다. CORS를 허용하지 않는 API라면
+//       "수심 API 호출에 실패했습니다" 메시지가 뜨며, 이 경우 서버 프록시가 필요합니다.
+const CONTOUR_CFG = {{
+  endpoint: 'https://apis.data.go.kr/1192136/waterDepth/GetWaterDepthApiService',
+  serviceKey: 'cWn1z1ggbFkIDR7Qv9J%2BPWO%2BX1Te5bavHH36QbpzU%2B0Min5AW8EAWMCmKa79wyzoMeaiSYUqloa7zDPqq7aTLQ%3D%3D',
+  numOfRows: 300,
+  tilesPerSide: 5,  // 화면을 5x5 타일로 나눠 각 타일에서 병렬 수집 (전역 위도 정렬 데이터의 편향 방지)
+  maxPoints: 6000,  // 서버에서 받아올 최대 지점 수
+  maxLabels: 550,   // 실제로 화면에 숫자로 표시할 최대 개수 (가독성을 위한 상한)
+  labelMinPx: 30,    // 숫자 라벨 간 최소 픽셀 간격 (겹침 방지)
+  minZoom: 10,       // 이 줌 미만이면 지도를 더 확대하라고 안내
+  moveDebounceMs: 700,    // 지도 이동 후 갱신까지 대기 시간
+  minRefreshGapMs: 0,     // 직전 갱신 후 최소 대기 시간 (0 = 제한 없음, 기존 방식)
+  dailyQuota: 10000       // 참고용: 공공데이터포털에 명시된 일일 트래픽 한도 (자동 조회 불가, 수동 입력값)
+}};
+// 응답 필드명이 문서와 다를 경우 이 배열에 실제 필드명을 추가하면 됩니다.
+// (브라우저 콘솔에 "[등심선] 원본 응답 샘플" 로그로 실제 필드명을 확인할 수 있습니다)
+const CONTOUR_FIELD_CANDIDATES = {{
+  lat: ['lat', 'la', 'y', 'ycrd', 'LAT', 'Y'],
+  lon: ['lot', 'lon', 'lo', 'x', 'xcrd', 'LOT', 'LON', 'X'],
+  depth: ['dpwt', 'depth', 'dpth', 'val', 'value', 'waterDepth', 'DEPTH', 'VAL', 'DPWT']
+}};
+let contourActive = false;
+let contourLayerGroup = null;
+let contourFetchToken = 0;
+let contourMoveTimer = null;
+
+function contourPick(obj, candidates) {{
+  for (const key of candidates) {{
+    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') return obj[key];
+  }}
+  return undefined;
+}}
+
+// ── 로컬 API 호출량 카운터 ──
+// 공공데이터포털은 API 응답으로 잔여 트래픽을 알려주지 않습니다(마이페이지에서만 확인 가능).
+// 대신 이 브라우저에서 이 페이지로 호출한 횟수를 매일 자정 기준으로 직접 세어 "추정치"로 보여줍니다.
+// 다른 브라우저/기기/계정에서 같은 키를 함께 쓰면 실제 값과 어긋날 수 있습니다.
+function contourTrafficDateKey() {{
+  const d = new Date();
+  return 'contourApiCalls_' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}}
+function contourTrafficGet() {{
+  try {{
+    return parseInt(localStorage.getItem(contourTrafficDateKey()), 10) || 0;
+  }} catch (e) {{ return 0; }}
+}}
+function contourTrafficAdd(n) {{
+  try {{
+    const key = contourTrafficDateKey();
+    const next = contourTrafficGet() + n;
+    localStorage.setItem(key, String(next));
+    return next;
+  }} catch (e) {{ return null; }}
+}}
+function contourUpdateTrafficBadge() {{
+  let badge = document.getElementById('contour-traffic-badge');
+  if (!badge) {{
+    badge = document.createElement('div');
+    badge.id = 'contour-traffic-badge';
+    badge.className = 'contour-traffic-badge';
+    document.getElementById('panel-0').appendChild(badge);
+  }}
+  const used = contourTrafficGet();
+  const quota = CONTOUR_CFG.dailyQuota;
+  const remain = Math.max(0, quota - used);
+  badge.textContent = `오늘 수심 API 사용(추정): ${{used.toLocaleString()}} / ${{quota.toLocaleString()}} · 남음 ${{remain.toLocaleString()}}`;
+  badge.style.display = contourActive ? 'block' : 'none';
+}}
+
+function contourShowMessage(msg, isError) {{
+  let box = document.getElementById('contour-msg');
+  if (!box) {{
+    box = document.createElement('div');
+    box.id = 'contour-msg';
+    box.className = 'contour-msg';
+    document.getElementById('panel-0').appendChild(box);
+  }}
+  box.style.borderColor = isError ? '#e63946' : '#2a4a70';
+  box.style.color = isError ? '#ffb3ba' : '#e8f4f8';
+  box.textContent = msg;
+  box.style.display = 'block';
+  clearTimeout(box._t);
+  box._t = setTimeout(() => {{ box.style.display = 'none'; }}, isError ? 6000 : 2600);
+}}
+
+async function contourFetchTile(t, tileIdx) {{
+  const url = `${{CONTOUR_CFG.endpoint}}?serviceKey=${{CONTOUR_CFG.serviceKey}}&type=json&ymin=${{t.ymin}}&ymax=${{t.ymax}}&xmin=${{t.xmin}}&xmax=${{t.xmax}}&pageNo=1&numOfRows=${{CONTOUR_CFG.numOfRows}}`;
+  let res;
+  try {{
+    res = await fetch(url);
+  }} catch (e) {{
+    throw new Error('NETWORK');
+  }}
+  if (!res.ok) throw new Error('HTTP_' + res.status);
+  const data = await res.json();
+  if (tileIdx === 0) console.log('[등심선] 원본 응답 샘플(필드명 확인용):', data);
+  const body = (data && data.response && data.response.body) || data.body || data;
+  let items = (body && body.items && (body.items.item || body.items)) || (body && body.item) || [];
+  if (!Array.isArray(items)) items = items ? [items] : [];
+  return items;
+}}
+
+async function contourFetchPoints(bounds) {{
+  // 데이터가 위도순 정렬이라 단순 페이지네이션은 화면 남쪽 끝의 얇은 띠만 반환합니다.
+  // 화면을 여러 타일로 나눠 각 타일에서 병렬로 1페이지씩 가져와 고르게 분포된 샘플을 확보합니다.
+  const n = CONTOUR_CFG.tilesPerSide;
+  const south = bounds.getSouth(), north = bounds.getNorth();
+  const west = bounds.getWest(), east = bounds.getEast();
+  const dLat = (north - south) / n;
+  const dLon = (east - west) / n;
+  const tiles = [];
+  for (let ty = 0; ty < n; ty++) {{
+    for (let tx = 0; tx < n; tx++) {{
+      tiles.push({{
+        ymin: (south + ty * dLat).toFixed(4),
+        ymax: (south + (ty + 1) * dLat).toFixed(4),
+        xmin: (west + tx * dLon).toFixed(4),
+        xmax: (west + (tx + 1) * dLon).toFixed(4)
+      }});
+    }}
+  }}
+  contourTrafficAdd(tiles.length);
+  const results = await Promise.allSettled(tiles.map((t, idx) => contourFetchTile(t, idx)));
+  const points = [];
+  let httpAuthErr = false, networkErr = false, otherErrMsg = '';
+  for (const r of results) {{
+    if (r.status === 'fulfilled') {{
+      for (const it of r.value) {{
+        const lat = parseFloat(contourPick(it, CONTOUR_FIELD_CANDIDATES.lat));
+        const lon = parseFloat(contourPick(it, CONTOUR_FIELD_CANDIDATES.lon));
+        const depth = parseFloat(contourPick(it, CONTOUR_FIELD_CANDIDATES.depth));
+        if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(depth)) {{
+          points.push({{ lat, lon, depth }});
+        }}
+      }}
+    }} else {{
+      const msg = String(r.reason && r.reason.message || '');
+      if (msg === 'HTTP_401' || msg === 'HTTP_403') httpAuthErr = true;
+      else if (msg === 'NETWORK') networkErr = true;
+      else otherErrMsg = msg;
+    }}
+  }}
+  if (!points.length) {{
+    if (httpAuthErr) throw new Error('HTTP_401');
+    if (networkErr) throw new Error('NETWORK');
+    if (otherErrMsg) throw new Error(otherErrMsg);
+  }}
+  return points;
+}}
+
+function contourSubsample(points, maxN) {{
+  if (points.length <= maxN) return points;
+  const step = points.length / maxN;
+  const out = [];
+  for (let i = 0; i < maxN; i++) out.push(points[Math.floor(i * step)]);
+  return out;
+}}
+
+function contourDeclutter(map, points, minPx, maxN) {{
+  const kept = [];
+  const keptPx = [];
+  for (let i = 0; i < points.length && kept.length < maxN; i++) {{
+    const p = points[i];
+    const px = map.latLngToContainerPoint([p.lat, p.lon]);
+    let ok = true;
+    for (let k = 0; k < keptPx.length; k++) {{
+      const dx = keptPx[k].x - px.x, dy = keptPx[k].y - px.y;
+      if (dx * dx + dy * dy < minPx * minPx) {{ ok = false; break; }}
+    }}
+    if (ok) {{ kept.push(p); keptPx.push(px); }}
+  }}
+  return kept;
+}}
+
+function contourColorForDepth(depth, min, max) {{
+  const palette = ['#bfe6ff', '#8fd0f2', '#5fb3e0', '#3d93cc', '#2a72ad', '#1c5488', '#123c66'];
+  if (!(max > min)) return palette[0];
+  const t = Math.min(1, Math.max(0, (depth - min) / (max - min)));
+  return palette[Math.round(t * (palette.length - 1))];
+}}
+
+function contourClearLayer() {{
+  const map = maps[0];
+  if (contourLayerGroup && map) map.removeLayer(contourLayerGroup);
+  contourLayerGroup = null;
+  if (map) map.off('moveend', contourOnMoveEnd);
+  const box = document.getElementById('contour-msg');
+  if (box) box.style.display = 'none';
+  const badge = document.getElementById('contour-traffic-badge');
+  if (badge) badge.style.display = 'none';
+}}
+
+function contourOnMoveEnd() {{
+  if (!contourActive) return;
+  clearTimeout(contourMoveTimer);
+  contourMoveTimer = setTimeout(() => {{ contourRefresh(); }}, CONTOUR_CFG.moveDebounceMs);
+}}
+
+async function contourRefresh() {{
+  const map = maps[0];
+  if (!map) return;
+  if (map.getZoom() < CONTOUR_CFG.minZoom) {{
+    contourShowMessage('수심 숫자를 표시하려면 지도를 더 확대해주세요 (줌 ' + CONTOUR_CFG.minZoom + ' 이상).', true);
+    contourClearLayer();
+    return;
+  }}
+  const myToken = ++contourFetchToken;
+  contourShowMessage('수심 데이터를 불러오는 중...', false);
+  let points;
+  try {{
+    points = await contourFetchPoints(map.getBounds());
+  }} catch (e) {{
+    if (myToken !== contourFetchToken) return;
+    contourUpdateTrafficBadge();
+    const msg = String(e && e.message || '');
+    if (msg === 'HTTP_401' || msg === 'HTTP_403') {{
+      contourShowMessage('API 인증키 오류입니다 (' + msg + '). 공공데이터포털 활용신청 상태를 확인해주세요.', true);
+    }} else if (msg === 'NETWORK') {{
+      contourShowMessage('수심 API 호출에 실패했습니다. 브라우저가 apis.data.go.kr 요청을 CORS로 차단했을 수 있습니다. (콘솔 확인)', true);
+    }} else {{
+      contourShowMessage('수심 데이터를 불러오지 못했습니다 (' + msg + ').', true);
+    }}
+    console.error('[수심] fetch 오류:', e);
+    return;
+  }}
+  if (myToken !== contourFetchToken || !contourActive) return;
+  if (!points.length) {{
+    contourShowMessage('현재 영역에 수심 데이터가 없습니다.', true);
+    contourClearLayer();
+    return;
+  }}
+  points = contourSubsample(points, CONTOUR_CFG.maxPoints);
+  const shown = contourDeclutter(map, points, CONTOUR_CFG.labelMinPx, CONTOUR_CFG.maxLabels);
+  if (myToken !== contourFetchToken || !contourActive) return;
+  if (contourLayerGroup) map.removeLayer(contourLayerGroup);
+  if (!shown.length) {{
+    contourShowMessage('표시할 수심 지점이 없습니다.', true);
+    contourLayerGroup = null;
+    return;
+  }}
+  let min = Infinity, max = -Infinity;
+  for (const p of shown) {{ if (p.depth < min) min = p.depth; if (p.depth > max) max = p.depth; }}
+  contourLayerGroup = L.layerGroup();
+  shown.forEach(p => {{
+    const color = contourColorForDepth(p.depth, min, max);
+    const labelText = p.depth >= 100 ? Math.round(p.depth).toString() : p.depth.toFixed(1);
+    const icon = L.divIcon({{
+      className: 'depth-sounding-icon',
+      html: `<span class="depth-sounding-label" style="color:${{color}}">${{labelText}}</span>`,
+      iconSize: [0, 0],
+      iconAnchor: [0, 0]
+    }});
+    const marker = L.marker([p.lat, p.lon], {{ icon, interactive: true, keyboard: false }});
+    marker.bindTooltip(`수심 ${{p.depth.toFixed(2)}}m<br>${{p.lat.toFixed(5)}}, ${{p.lon.toFixed(5)}}`, {{ sticky: true, className: 'contour-tip' }});
+    marker.addTo(contourLayerGroup);
+  }});
+  contourLayerGroup.addTo(map);
+  contourUpdateTrafficBadge();
+  contourShowMessage(`수심 숫자 표시 완료 (${{shown.length}}개 지점, ${{Math.round(min)}}~${{Math.round(max)}}m)`, false);
+}}
+
+async function setContourMode(active) {{
+  const map = maps[0];
+  if (!map) return;
+  contourActive = active;
+  document.getElementById('contour-toggle')?.classList.toggle('active', active);
+  document.getElementById('contour-toggle')?.setAttribute('aria-pressed', String(active));
+  if (!active) {{
+    contourClearLayer();
+    return;
+  }}
+  map.off('moveend', contourOnMoveEnd);
+  map.on('moveend', contourOnMoveEnd);
+  contourUpdateTrafficBadge();
+  await contourRefresh();
+}}
+
+function initFarmTools(map, legendControl) {{
+  farmLegendControl = legendControl;
+  const waterToggle = document.getElementById('water-info-toggle');
+  const toggle = document.getElementById('farm-toggle');
+  const input = document.getElementById('farm-search-input');
+  const searchButton = document.getElementById('farm-search-button');
+  const gpsButton = document.getElementById('farm-gps');
+  if (waterToggle && !waterToggle.dataset.bound) {{
+    waterToggle.dataset.bound = 'true';
+    waterToggle.setAttribute('aria-pressed', 'false');
+    waterToggle.addEventListener('click', () => setWaterInfo(!waterInfoVisible));
+  }}
+  if (toggle && !toggle.dataset.bound) {{
+    toggle.dataset.bound = 'true';
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.addEventListener('click', () => setFarmMode(!farmModeActive));
+  }}
+  const contourToggle = document.getElementById('contour-toggle');
+  if (contourToggle && !contourToggle.dataset.bound) {{
+    contourToggle.dataset.bound = 'true';
+    contourToggle.setAttribute('aria-pressed', 'false');
+    contourToggle.addEventListener('click', () => setContourMode(!contourActive));
+  }}
+  const specialToggle = document.getElementById('special-toggle');
+  if (specialToggle && !specialToggle.dataset.bound) {{
+    specialToggle.dataset.bound = 'true';
+    specialToggle.setAttribute('aria-pressed', 'false');
+    specialToggle.addEventListener('click', () => setSpecialMode(!specialModeActive));
+  }}
+  if (searchButton && !searchButton.dataset.bound) {{
+    searchButton.dataset.bound = 'true';
+    searchButton.addEventListener('click', searchFarms);
+  }}
+  if (input && !input.dataset.bound) {{
+    input.dataset.bound = 'true';
+    input.addEventListener('keydown', event => {{ if (event.key === 'Enter') {{ event.preventDefault(); searchFarms(); }} }});
+  }}
+  if (gpsButton && !gpsButton.dataset.bound) {{
+    gpsButton.dataset.bound = 'true';
+    gpsButton.addEventListener('click', toggleFarmGps);
+  }}
+  map.on('popupopen', event => {{
+    const pane = map.getPane('popupPane');
+    if (pane) pane.style.zIndex = '700';
+  }});
+  setWaterInfo(true);
+}}
+
+// ── 배경지도(야간/백색/영상) 선택 ──
+// 야간지도: 브이월드(V-World) 야간지도(midnight)
+// 백색지도: 브이월드(V-World) 백지도 — 한글 지명/지형 표기
+// 영상지도: 브이월드(V-World) 위성영상
+const VWORLD_API_KEY = '{VWORLD_API_KEY}';
+const BASEMAP_MODES = ['night', 'white', 'satellite'];
+const baseTileLayers = [null, null];   // [{{night, white, satellite}}, {{night, white, satellite}}]
+const basemapMode = ['night', 'night'];
+
+function buildBaseLayers() {{
+  const night = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{attribution:'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ | ', maxZoom:16}});
+  const white = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/white/{{z}}/{{y}}/{{x}}.png`, {{attribution:'&copy; VWorld (국토교통부 국토정보플랫폼)', maxZoom:19, minZoom:6}});
+  const satellite = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/Satellite/{{z}}/{{y}}/{{x}}.jpeg`, {{attribution:'&copy; VWorld (국토교통부 국토정보플랫폼) 위성영상', maxZoom:19, minZoom:6}});
+  return {{night, white, satellite}};
+}}
+
+function updateBasemapButtons(idx) {{
+  const wrap = document.getElementById('basemap-btns-' + idx);
+  if (!wrap) return;
+  wrap.querySelectorAll('.basemap-btn').forEach(btn => {{
+    btn.classList.toggle('active', btn.dataset.mode === basemapMode[idx]);
+  }});
+}}
+
+function setBasemap(idx, mode) {{
+  const map = maps[idx];
+  const layers = baseTileLayers[idx];
+  if (!map || !layers || !BASEMAP_MODES.includes(mode)) return;
+  if (VWORLD_API_KEY.includes('여기에')) {{
+    window.alert('배경지도를 사용하려면 스크립트 상단의 VWORLD_API_KEY 값을 브이월드(vworld.kr)에서 발급받은 키로 교체해주세요.');
+    return;
+  }}
+  if (basemapMode[idx] === mode) return;
+  BASEMAP_MODES.forEach(m => {{
+    if (m !== mode && map.hasLayer(layers[m])) map.removeLayer(layers[m]);
+  }});
+  if (!map.hasLayer(layers[mode])) layers[mode].addTo(map);
+  basemapMode[idx] = mode;
+  updateBasemapButtons(idx);
+}}
+
+// ── 저수온/고수온 모드 (기본: 저수온) ──
+let tempMode = 'low';
+const tempGroups = [null, null];   // [{{high, low}}, {{high, low}}] 탭별 마커 레이어
+
+function toggleSb(head) {{
+  const box = head.parentElement;
+  const collapsed = box.classList.toggle('collapsed');
+  const caret = head.querySelector('.sb-caret');
+  if (caret) caret.textContent = collapsed ? '▸' : '▾';
+}}
+
+function setTempMode(mode) {{
+  if (mode !== 'low' && mode !== 'high') return;
+  tempMode = mode;
+  document.body.classList.toggle('mode-low', mode === 'low');
+  document.body.classList.toggle('mode-high', mode === 'high');
+  document.querySelectorAll('.temp-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  if (mode === 'low' && specialModeActive) setSpecialMode(false);   // 특이지점은 고수온 전용
+  for (let i = 0; i < 2; i++) {{
+    const m = maps[i], g = tempGroups[i];
+    if (!m || !g) continue;
+    ['high', 'low'].forEach(k => {{ if (m.hasLayer(g[k])) m.removeLayer(g[k]); }});
+    if (i === 1 || (waterInfoVisible && !specialModeActive)) g[mode].addTo(m);
+  }}
+  if (tempGroups[0]) baseLayerGroup0 = tempGroups[0][mode];
+  // 숨겨져 있던 차트가 다시 보일 때 크기 재계산
+  setTimeout(() => {{ try {{ Object.values(Chart.instances).forEach(c => c.resize()); }} catch (e) {{}} }}, 60);
+}}
+
+function initMap(idx) {{
+  const m = L.map('map'+idx, {{center:[34.9,127.5], zoom:8, zoomControl:false}});
+  const baseLayers = buildBaseLayers();
+  baseTileLayers[idx] = baseLayers;
+  baseLayers[basemapMode[idx]].addTo(m);
+  updateBasemapButtons(idx);
+  maps[idx] = m;
+  const layerGroup = L.layerGroup();      // 고수온 마커
+  const layerGroupLow = L.layerGroup();   // 저수온 마커
+  tempGroups[idx] = {{high: layerGroup, low: layerGroupLow}};
+  (tempMode === 'low' ? layerGroupLow : layerGroup).addTo(m);
+  if (idx === 0) {{
+    {markers_avg_js}
+    {markers_avg_low_js}
+  }} else {{
+    {markers_last_js}
+    {markers_last_low_js}
+  }}
+  if (idx === 0) {{
+    baseLayerGroup0 = tempGroups[0][tempMode];
+    specialLayerGroup = L.layerGroup();
+    {special_js}
+    initFarmTools(m);
+  }}
+}}
+
+initMap(0);
+mapsInited[0] = true;
+
+// ── 저수온: 하단 최저수온 20개 지점 목록 (누르면 그 지점으로 이동하고 팝업 열기) ──
+const lowRankData = {json_low_rank};
+function lowRankColor(t) {{ return t <= 5.0 ? '#a63cff' : t <= 7.0 ? '#2f6bff' : t <= 8.0 ? '#3fd0e6' : '#7a8a9a'; }}
+function renderLowRank(idx) {{
+  const box = document.getElementById('low-rank-' + idx);
+  const list = lowRankData[idx] || [];
+  if (!box) return;
+  if (!list.length) {{ box.remove(); return; }}
+  box.innerHTML = `<div class="lr-list">` +
+    list.map((p, i) => `<button type="button" class="lr-item" data-i="${{i}}" title="${{farmEscape(p.sea)}}"><span class="lr-dot" style="background:${{lowRankColor(p.t)}}"></span><span class="lr-name">${{farmEscape(p.n)}}</span><span class="lr-t">${{p.t.toFixed(1)}}°C</span></button>`).join('') + '</div>';
+  box.querySelectorAll('.lr-item').forEach(btn => btn.addEventListener('click', () => {{
+    box.querySelectorAll('.lr-item').forEach(b => b.classList.toggle('active', b === btn));
+    goLowRank(idx, list[Number(btn.dataset.i)]);
+  }}));
+}}
+function goLowRank(idx, p) {{
+  const map = maps[idx];
+  if (!map || !p) return;
+  if (idx === 0 && specialModeActive) setSpecialMode(false);
+  if (idx === 0 && !waterInfoVisible) setWaterInfo(true);
+  map.closePopup();
+  // 휴대폰에서는 메뉴가 지도를 덮으므로 메뉴를 닫고 이동
+  if (matchMedia('(max-width:700px)').matches && !document.body.classList.contains('side-closed')) document.getElementById('side-btn')?.click();
+  map.flyTo([p.lat, p.lng], Math.max(map.getZoom(), 11), {{ duration: 0.8 }});
+  const group = tempGroups[idx] && tempGroups[idx].low;
+  setTimeout(() => {{
+    if (!group) return;
+    group.eachLayer(layer => {{
+      const ll = layer.getLatLng && layer.getLatLng();
+      if (ll && Math.abs(ll.lat - p.lat) < 1e-6 && Math.abs(ll.lng - p.lng) < 1e-6) layer.openPopup();
+    }});
+  }}, 900);
+}}
+renderLowRank(0);
+renderLowRank(1);
+
+const dailyData2026 = {{ labels: {json_daily_labels}, damageEok: {json_daily_damage}, deadFishK: {json_daily_fish} }};
+const regionSpeciesData2026 = {{ regions: {json_regs}, datasets: {json_stacked_datasets}, qty: {json_region_qty} }};
+const speciesUnits2026 = {json_species_units};
+const regionTrendData2026 = {json_region_trend};
+const speciesColors2026 = {json_species_colors};
+const histDamageData = {{
+  "고수온": {{"years": [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025], "damage": [78.8, 604.6, 9.7, 2.0, 292.3, 9.6, 438.3, 1430.2, 177.0], "duration": [32, 43, 22, 22, 43, 64, 57, 71, 85], "period": ["17.07.31~17.08.31", "18.07.24~18.09.04", "19.08.08~19.08.29", "20.08.14~20.09.04", "21.07.15~21.08.26", "22.07.06~22.09.07", "23.07.28~23.09.22", "24.07.24~24.10.02", "25.07.09~25.10.01"]}},
+  "저수온": {{"years": [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026], "damage": [103.4, 0.0, 0.0, 0.0, 0.0, 48.1, 0.0, 110.0, 0.0], "duration": [84, 62, 19, 65, 74, 79, 62, 65, 57], "period": ["17.12.14~18.03.07", "18.12.28~19.02.27", "20.02.06~20.02.24", "20.12.31~21.03.05", "21.12.28~22.03.11", "22.12.18~23.03.06", "23.12.22~24.01.16, 24.01.23~24.02.27", "25.01.09~25.03.14", "26.01.14~26.03.11"]}}
+}};
+
+function buildDaily2026Chart() {{
+  const ctx = document.getElementById('chartDaily2026').getContext('2d');
+  return new Chart(ctx, {{
+    data: {{
+      labels: dailyData2026.labels,
+      datasets: [
+        {{ type: 'bar', label: '누계 피해액(억원, 어류+패류+멍게)', data: dailyData2026.damageEok, backgroundColor: 'rgba(244, 162, 97, 0.85)', hoverBackgroundColor: '#f4a261', borderRadius: 4, yAxisID: 'y', order: 2, maxBarThickness: 32 }},
+        {{ type: 'line', label: '누계 폐사량(천마리, 멍게 제외)', data: dailyData2026.deadFishK, borderColor: '#e63946', backgroundColor: '#e63946', borderWidth: 2.5, pointRadius: 3.5, pointHoverRadius: 5.5, tension: 0.35, fill: false, yAxisID: 'y1', order: 1 }}
+      ]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false, interaction: {{ mode: 'index', intersect: false }},
+      plugins: {{ legend: {{ labels: {{ color: '#b8d8e8', font: {{ size: 11 }}, usePointStyle: true }} }}, tooltip: {{ backgroundColor: 'rgba(13,30,54,.95)', borderColor: '#1e3a5f', borderWidth: 1, titleColor: '#f4a261', bodyColor: '#e8f4f8', padding: 9 }} }},
+      scales: {{
+        x: {{ ticks: {{ color: '#7ec8e3', font: {{ size: 10.5 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }} }},
+        y: {{ position: 'left', title: {{ display: true, text: '피해액(억원)', color: '#f4a261', font: {{ size: 11 }} }}, ticks: {{ color: '#f4a261', font: {{ size: 10 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }}, beginAtZero: true }},
+        y1: {{ position: 'right', title: {{ display: true, text: '폐사량(천마리)', color: '#e63946', font: {{ size: 11 }} }}, ticks: {{ color: '#e63946', font: {{ size: 10 }} }}, grid: {{ display: false }}, beginAtZero: true }}
+      }}
+    }}
+  }});
+}}
+
+function buildRegionSpecies2026Chart() {{
+  const ctx = document.getElementById('chartRegionSpecies2026').getContext('2d');
+  return new Chart(ctx, {{
+    type: 'bar',
+    data: {{ labels: regionSpeciesData2026.regions, datasets: regionSpeciesData2026.datasets.map(ds => ({{ ...ds, borderRadius: 2, stack: 'damageStack', maxBarThickness: 45 }})) }},
+    options: {{
+      responsive: true, maintainAspectRatio: false, interaction: {{ mode: 'index', intersect: false }},
+      onHover: (evt, elements) => {{ evt.native.target.style.cursor = elements.length ? 'pointer' : 'default'; }},
+      onClick: (evt, elements) => {{
+        if (!elements.length) return;
+        const idx = elements[0].index;
+        const region = regionSpeciesData2026.regions[idx];
+        openRegionTrend(region);
+      }},
+      plugins: {{ legend: {{ position: 'top', labels: {{ color: '#b8d8e8', font: {{ size: 10.5 }}, usePointStyle: true }} }}, tooltip: {{ backgroundColor: 'rgba(13,30,54,.95)', borderColor: '#1e3a5f', borderWidth: 1, titleColor: '#f4a261', bodyColor: '#e8f4f8', padding: 9,
+        filter: function(item) {{ return item.parsed.y > 0; }},
+        callbacks: {{
+          label: function(ctx) {{
+            const sp = ctx.dataset.label;
+            const q = (regionSpeciesData2026.qty[sp] || [])[ctx.dataIndex] || 0;
+            const unit = speciesUnits2026[sp] || '천마리';
+            return sp + ': ' + ctx.parsed.y.toFixed(2) + '억원 (피해량 ' + Math.round(q).toLocaleString() + unit + ')';
+          }},
+          footer: function(items) {{ return '합계: ' + items.reduce((sum, item) => sum + item.parsed.y, 0).toFixed(2) + ' 억원 (클릭 시 추이 보기)'; }}
+        }} }} }},
+      scales: {{
+        x: {{ stacked: true, ticks: {{ color: '#7ec8e3', font: {{ size: 11 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }} }},
+        y: {{ stacked: true, title: {{ display: true, text: '피해액(억원)', color: '#7ec8e3', font: {{ size: 11 }} }}, ticks: {{ color: '#7ec8e3', font: {{ size: 10 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }}, beginAtZero: true }}
+      }}
+    }}
+  }});
+}}
+
+let regionTrendChartInstance = null;
+
+function openRegionTrend(region) {{
+  const overlay = document.getElementById('regionTrendOverlay');
+  const titleEl = document.getElementById('regionTrendTitle');
+  const emptyEl = document.getElementById('regionTrendEmpty');
+  const canvas = document.getElementById('chartRegionTrend');
+  titleEl.textContent = region + ' 일자별 피해 추이';
+  overlay.classList.add('active');
+
+  const trend = regionTrendData2026[region];
+  if (regionTrendChartInstance) {{ regionTrendChartInstance.destroy(); regionTrendChartInstance = null; }}
+
+  if (!trend || !trend.labels || trend.labels.length === 0) {{
+    canvas.style.display = 'none';
+    emptyEl.style.display = 'block';
+    return;
+  }}
+  canvas.style.display = 'block';
+  emptyEl.style.display = 'none';
+
+  const speciesNames = Object.keys(trend.damage);
+  const barDatasets = speciesNames.map(sp => ({{
+    type: 'bar', label: sp, data: trend.damage[sp],
+    backgroundColor: speciesColors2026[sp] || '#999999',
+    stack: 'dmgStack', borderRadius: 2, yAxisID: 'y', maxBarThickness: 34, order: 2
+  }}));
+  const lineDataset = {{
+    type: 'line', label: '누계 피해량(천마리, 멍게 제외)', data: trend.qtyTotalK,
+    borderColor: '#e63946', backgroundColor: '#e63946', borderWidth: 2.5,
+    pointRadius: 3.5, pointHoverRadius: 5.5, tension: 0.35, fill: false, yAxisID: 'y1', order: 1
+  }};
+
+  const ctx = canvas.getContext('2d');
+  regionTrendChartInstance = new Chart(ctx, {{
+    data: {{ labels: trend.labels, datasets: [...barDatasets, lineDataset] }},
+    options: {{
+      responsive: true, maintainAspectRatio: false, interaction: {{ mode: 'index', intersect: false }},
+      plugins: {{
+        legend: {{ position: 'top', labels: {{ color: '#b8d8e8', font: {{ size: 10.5 }}, usePointStyle: true }} }},
+        tooltip: {{ backgroundColor: 'rgba(13,30,54,.95)', borderColor: '#1e3a5f', borderWidth: 1, titleColor: '#f4a261', bodyColor: '#e8f4f8', padding: 9,
+          callbacks: {{
+            label: function(ctx) {{
+              if (ctx.dataset.type === 'line') return ctx.dataset.label + ': ' + Math.round(ctx.parsed.y).toLocaleString();
+              const sp = ctx.dataset.label;
+              const q = ((trend.qty[sp] || [])[ctx.dataIndex]) || 0;
+              const unit = speciesUnits2026[sp] || '천마리';
+              return sp + ': ' + ctx.parsed.y.toFixed(2) + '억원 (피해량 ' + Math.round(q).toLocaleString() + unit + ')';
+            }},
+            footer: function(items) {{
+              const bars = items.filter(i => i.dataset.type !== 'line');
+              return '지역 합계: ' + bars.reduce((sum, i) => sum + i.parsed.y, 0).toFixed(2) + ' 억원';
+            }}
+          }} }}
+      }},
+      scales: {{
+        x: {{ stacked: true, ticks: {{ color: '#7ec8e3', font: {{ size: 10.5 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }} }},
+        y: {{ position: 'left', stacked: true, title: {{ display: true, text: '누계 피해액(억원)', color: '#7ec8e3', font: {{ size: 11 }} }}, ticks: {{ color: '#7ec8e3', font: {{ size: 10 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }}, beginAtZero: true }},
+        y1: {{ position: 'right', title: {{ display: true, text: '피해량(천마리)', color: '#e63946', font: {{ size: 11 }} }}, ticks: {{ color: '#e63946', font: {{ size: 10 }} }}, grid: {{ display: false }}, beginAtZero: true }}
+      }}
+    }}
+  }});
+}}
+
+function closeRegionTrend() {{
+  document.getElementById('regionTrendOverlay').classList.remove('active');
+}}
+
+function buildHistDamageChart(canvasId, key, barColor, lineColor) {{
+  const d = histDamageData[key];
+  const ctx = document.getElementById(canvasId).getContext('2d');
+  return new Chart(ctx, {{
+    data: {{
+      labels: d.years,
+      datasets: [
+        {{ type: 'bar', label: '피해액(억원)', data: d.damage, backgroundColor: barColor, borderRadius: 4, yAxisID: 'y', order: 2, maxBarThickness: 36 }},
+        {{ type: 'line', label: '지속일(일)', data: d.duration, borderColor: lineColor, backgroundColor: lineColor, borderWidth: 2.5, pointRadius: 3.5, pointHoverRadius: 5.5, tension: 0.35, fill: false, yAxisID: 'y1', order: 1 }}
+      ]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false, interaction: {{ mode: 'index', intersect: false }},
+      plugins: {{
+        legend: {{ labels: {{ color: '#b8d8e8', font: {{ size: 11 }}, usePointStyle: true }} }},
+        tooltip: {{ backgroundColor: 'rgba(13,30,54,.95)', borderColor: '#1e3a5f', borderWidth: 1, titleColor: '#f4a261', bodyColor: '#e8f4f8', padding: 9, callbacks: {{ afterBody: function(items) {{ return '기간: ' + d.period[items[0].dataIndex]; }} }} }}
+      }},
+      scales: {{
+        x: {{ ticks: {{ color: '#7ec8e3', font: {{ size: 10.5 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }} }},
+        y: {{ position: 'left', title: {{ display: true, text: '피해액(억원)', color: barColor, font: {{ size: 11 }} }}, ticks: {{ color: barColor, font: {{ size: 10 }} }}, grid: {{ color: 'rgba(30,58,95,.4)' }}, beginAtZero: true }},
+        y1: {{ position: 'right', title: {{ display: true, text: '지속일(일)', color: lineColor, font: {{ size: 11 }} }}, ticks: {{ color: lineColor, font: {{ size: 10 }} }}, grid: {{ display: false }}, beginAtZero: true }}
+      }}
+    }}
+  }});
+}}
+
+function initDamageCharts() {{
+  if (typeof Chart === 'undefined') return;
+  buildDaily2026Chart();
+  buildRegionSpecies2026Chart();
+  buildHistDamageChart('chartHigh', '고수온', '#e07020', '#7ec8e3');
+  buildHistDamageChart('chartLow',  '저수온', '#2d7fd9', '#f4a261');
+}}
+</script>
+<script type="module">
+// Astryx 시험: '검색' 버튼. CDN 로딩에 실패하면 기존 버튼이 그대로 남습니다.
+import * as React from 'react';
+import {{createRoot}} from 'react-dom/client';
+import {{flushSync}} from 'react-dom';
+import {{Theme, Button}} from '@astryxdesign/core';
+import {{neutralTheme}} from '@astryxdesign/theme-neutral';
+const old = document.getElementById('farm-search-button');
+const host = document.createElement('span');
+old.after(host);
+flushSync(() => createRoot(host).render(
+  React.createElement(Theme, {{theme: neutralTheme, mode: 'dark'}},
+    React.createElement(Button, {{variant: 'primary', size: 'sm', label: '검색', onClick: () => old.click()}}))));
+if (host.querySelector('button')) old.style.display = 'none';
+</script>
+<script>
+(function(){{
+ const header=document.querySelector('header'), right=header.querySelector('.hdr-right');
+ const el=(c,t,id)=>{{const d=document.createElement('div');d.className='side-only '+c;d.textContent=t;if(id)d.id=id;return d;}};
+ header.prepend(el('side-title','수온·피해현황'), el('side-label','메뉴'));
+ const label=el('side-label','수온 범례'), box=el('','','side-legend');
+ header.insertBefore(label,right); header.insertBefore(box,right);
+ const wide=matchMedia('(min-width:701px)');
+ const homes=[...document.querySelectorAll('.map-panel .stat-bar')].map(n=>({{n,panel:n.closest('.map-panel'),mark:n.parentNode.insertBefore(document.createComment('legend'),n)}}));
+ function sync(){{
+  homes.forEach(h=>{{ if(h.panel.classList.contains('active')) box.appendChild(h.n); else h.mark.after(h.n); }});
+  label.style.display=box.children.length?'':'none';
+ }}
+ document.querySelectorAll('.map-panel').forEach(p=>new MutationObserver(sync).observe(p,{{attributes:true,attributeFilter:['class']}}));
+ wide.addEventListener('change',sync); sync();
+ setTimeout(()=>dispatchEvent(new Event('resize')),100);
+}})();
+</script>
+<button id="side-btn" type="button" aria-label="메뉴 접기/펼치기" title="메뉴 접기/펼치기"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+<div id="side-dim"></div>
+<script>
+(function(){{
+ const btn=document.getElementById('side-btn'), mobile=matchMedia('(max-width:700px)');
+ function set(closed){{
+  document.body.classList.toggle('side-closed',closed);
+  btn.setAttribute('aria-expanded',String(!closed));
+  setTimeout(()=>dispatchEvent(new Event('resize')),250);
+ }}
+ btn.addEventListener('click',()=>set(!document.body.classList.contains('side-closed')));
+ document.getElementById('side-dim').addEventListener('click',()=>set(true));
+ document.querySelectorAll('header .tab-btn').forEach(t=>t.addEventListener('click',()=>{{ if(mobile.matches) set(true); }}));
+ mobile.addEventListener('change',()=>set(mobile.matches));
+ set(mobile.matches);
+}})();
+</script>
+</body>
+</html>"""
+
+    with open(filename, "w", encoding="utf-8") as f:
+        f.write(html)
+
+def main():
+    if IN_CI:
+        restore_from_live_dashboard()
+    results = collect()
+    if not results:
+        print("\n[오류] 수집된 데이터가 없습니다.")
+        return
+
+    valid = [r for r in results if r["금일수온"] is not None]
+    over24 = [r for r in valid if r["금일수온"] >= 24.0]
+    over25 = [r for r in valid if r["금일수온"] >= 25.0]
+    over27 = [r for r in valid if r["금일수온"] >= 27.0]
+    over28 = [r for r in valid if r["금일수온"] >= 28.0]
+
+    print(f"\n  {'─'*60}\n    📊 수집 결과 요약\n  {'─'*60}")
+    print(f"    전체 관측소 : {len(results)}개 / 데이터 수신 : {len(valid)}개소")
+
+    if valid:
+        sorted_v = sorted(valid, key=lambda r: r["금일수온"], reverse=True)
+        max_r = sorted_v[0]
+        avg   = sum(r["금일수온"] for r in valid) / len(valid)
+        print(f"    전국 최고   : {max_r['금일수온']:.1f}°C ({max_r['관측소명']}) | 전국 평균 : {avg:.1f}°C")
+        print(f"    24°C 이상 : {len(over24)}개소 🟢 | 25°C 이상 : {len(over25)}개소 🟡 | 27°C 이상 : {len(over27)}개소 🟠 | 28°C 이상 : {len(over28)}개소 🔴")
+
+    time_suffix = datetime.now().strftime("%H%M%S")
+    generated_at = datetime.now().strftime("%H:%M:%S")
+    filename_only = f"수온데이터_{TODAY}_{time_suffix}"
+
+    def resolve_path(fname):
+        for base in [SCRIPT_DIR, ".", os.path.expanduser("~")]:
+            p = os.path.join(base, fname)
+            try:
+                with open(p, "a"): pass
+                os.remove(p)
+                return os.path.abspath(p)
+            except PermissionError: continue
+        return None
+
+    excel_path = resolve_path(filename_only + ".xlsx")
+    html_path  = resolve_path(filename_only + ".html")
+
+    excel_saved = None
+    if HAS_EXCEL and excel_path:
+        try:
+            save_excel(results, excel_path)
+            excel_saved = excel_path
+        except Exception as e: print(f"[!!] 엑셀 저장 오류: {e}")
+
+    html_saved = None
+    if html_path:
+        try:
+            save_html_map(results, html_path, generated_at)
+            html_saved = html_path
+        except Exception as e: print(f"[!!] HTML 저장 오류: {e}")
+
+    print()
+    if excel_saved: print(f"  ✅ 엑셀 저장: {excel_saved}")
+    if html_saved: print(f"  🗺️  지도/대시보드 저장: {html_saved}")
+
+    if html_saved:
+        print(f"  🧺 양식장 정적 데이터 확인 중...")
+        asset_ok = upload_farms_asset_if_missing()
+        print(f"  {'✅' if asset_ok else '❌'} 양식장 정적 데이터 {'준비 완료' if asset_ok else '준비 실패'}")
+        print(f"  📡 GitHub 업로드 중...")
+        ok = upload_to_github(html_saved)
+        if ok:
+            print(f"  ✅ GitHub 업로드 완료! -> https://{GITHUB_USER}.github.io/{GITHUB_REPO}/")
+        else:
+            print(f"  ❌ GitHub 업로드 실패")
+        # 아이폰 위젯용 요약 파일(stations.json): 대시보드와 같은 실행에서 함께 만들고 같은 저장소에 올립니다
+        try:
+            stations_text = build_stations_json(results, generated_at)
+            with open(os.path.join(SCRIPT_DIR, "stations.json"), "w", encoding="utf-8") as f:
+                f.write(stations_text)
+            ok_w = upload_text_to_github("stations.json", stations_text)
+            print(f"  {'✅' if ok_w else '❌'} 위젯용 stations.json {'업로드 완료' if ok_w else '업로드 실패'}")
+        except Exception as e:
+            print(f"[!!] stations.json 오류: {e}")
+    print()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error_msg:
+        print(f"\n{'!'*58}\n  [오류 발생]: {error_msg}\n{'!'*58}\n")
+    if not IN_CI and sys.stdin and sys.stdin.isatty():
+        input("\n프로그램이 완료되었습니다. 종료하려면 Enter 키를 누르세요...")
