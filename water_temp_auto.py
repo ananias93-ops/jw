@@ -602,6 +602,51 @@ def restore_from_live_dashboard() -> None:
                    "timeline": timeline, "region_species": {}, "region_species_history": history}, f, ensure_ascii=False, indent=2)
     print(f"  ♻ 게시된 대시보드에서 피해현황({len(timeline)}일)과 해역도를 이어받았습니다.")
 
+OBS_CACHE_KEEP_DAYS = 10   # 저장소에 보관할 지난 관측 자료 일수
+OBS_CACHE_REMOTE    = "obs_cache.json"
+
+def restore_obs_cache_from_live() -> None:
+    """GitHub 서버 실행용: 저장소에 올려 둔 지난 관측 자료(obs_cache.json)를 받아
+    obs_cache 폴더에 날짜별 캐시 파일로 풀어 둔다. 그러면 지난 날짜는 다시 요청하지 않는다."""
+    url = f"https://{GITHUB_USER}.github.io/{GITHUB_REPO}/{OBS_CACHE_REMOTE}?t={int(time.time())}"
+    try:
+        resp = requests.get(url, timeout=60)
+        if resp.status_code != 200:
+            print(f"  [i] 저장된 지난 관측 자료가 아직 없습니다 (처음 한 번은 3일치를 받습니다).")
+            return
+        days = resp.json().get("days", {})
+    except Exception as e:
+        print(f"  [!] 저장된 지난 관측 자료를 읽지 못했습니다: {e}")
+        return
+    oldest = (_today - timedelta(days=OBS_CACHE_KEEP_DAYS)).isoformat()
+    n = 0
+    for d, by_station in days.items():
+        if not (oldest <= d < TODAY):
+            continue
+        save_obs_cache(d, {cd: [{"obsrvnDt": f"{d} {hm}", "wtrTempS": t} for hm, t in rows]
+                           for cd, rows in by_station.items()})
+        n += 1
+    print(f"  ♻ 저장된 지난 관측 자료 {n}일치를 이어받았습니다.")
+
+def build_obs_cache_json() -> bytes | None:
+    """obs_cache 폴더의 지난 날짜 자료를 [시각, 수온] 목록으로 줄여 한 파일로 묶는다."""
+    if not os.path.isdir(OBS_CACHE_DIR):
+        return None
+    oldest = (_today - timedelta(days=OBS_CACHE_KEEP_DAYS)).isoformat()
+    days = {}
+    for fn in sorted(os.listdir(OBS_CACHE_DIR)):
+        if not (fn.startswith("obs_") and fn.endswith(".json")):
+            continue
+        d = fn[4:-5]
+        if not (oldest <= d < TODAY):
+            continue
+        cache = load_obs_cache(d) or {}
+        days[d] = {cd: [[extract_time(r, None), extract_temp(r, "wtrTempS")] for r in recs]
+                   for cd, recs in cache.items()}
+    if not days:
+        return None
+    return json.dumps({"days": days}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
 def upload_bytes_if_changed(filename: str, data: bytes, message: str) -> bool:
     """저장소의 파일과 내용이 다를 때만 올립니다 (같으면 커밋하지 않음)."""
     if not GITHUB_TOKEN: return False
@@ -3117,10 +3162,20 @@ if (host.querySelector('button')) old.style.display = 'none';
 def main():
     if IN_CI:
         restore_from_live_dashboard()
+        restore_obs_cache_from_live()
     results = collect()
     if not results:
         print("\n[오류] 수집된 데이터가 없습니다.")
         return
+
+    if IN_CI:
+        # 지난 날짜 자료를 저장소에 보관 — 내용이 바뀐 날(하루 한 번)만 올라갑니다
+        try:
+            packed = build_obs_cache_json()
+            if packed:
+                upload_bytes_if_changed(OBS_CACHE_REMOTE, packed, f"지난 관측 자료 저장 ({TODAY})")
+        except Exception as e:
+            print(f"[!!] 지난 관측 자료 저장 오류: {e}")
 
     valid = [r for r in results if r["금일수온"] is not None]
     over24 = [r for r in valid if r["금일수온"] >= 24.0]
