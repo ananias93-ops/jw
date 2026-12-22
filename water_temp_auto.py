@@ -289,6 +289,17 @@ def extract_date(record: dict, time_key: str | None) -> str:
             if len(digits) >= 8: return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
     return ""
 
+# 상세 그래프 자료 (collect()에서 채움)
+HISTORY: dict = {}
+_now_hour = datetime.now().replace(minute=0, second=0, microsecond=0)
+HISTORY_HOURS = [(_now_hour - timedelta(hours=k)).strftime("%Y-%m-%d %H:%M") for k in range(71, -1, -1)]
+
+def build_history_json() -> str:
+    days = [(_today - timedelta(days=k)).isoformat() for k in range(OBS_CACHE_KEEP_DAYS, -1, -1)]
+    return json.dumps({"at": datetime.now().strftime("%Y-%m-%dT%H:%M"), "days": days,
+                       "h0": HISTORY_HOURS[0].replace(" ", "T"), "s": HISTORY},
+                      ensure_ascii=False, separators=(",", ":"))
+
 def collect() -> list[dict]:
     session = requests.Session()
     session.verify = False
@@ -309,25 +320,18 @@ def collect() -> list[dict]:
     now_hhmm = datetime.now().strftime("%H%M")
     AVG_TIME_TO_HHMM = f"{AVG_TIME_TO[:2]}:{AVG_TIME_TO[2:]}"
 
-    # ── 캐시 확인: 어제·2일전 데이터가 이미 있으면 API에서 다시 받지 않는다 ──
-    cache_yesterday = load_obs_cache(YESTERDAY)
-    cache_2days_ago  = load_obs_cache(TWO_DAYS_AGO)
+    # ── 캐시 확인: 지난 10일 중 이미 저장된 날짜는 API에서 다시 받지 않는다 ──
+    past_dates = [(_today - timedelta(days=k)).isoformat() for k in range(1, OBS_CACHE_KEEP_DAYS + 1)]
+    caches = {d: load_obs_cache(d) for d in past_dates}
+    missing = [d for d in past_dates if caches[d] is None]
+    cache_yesterday = caches[YESTERDAY]
+    cache_2days_ago = caches[TWO_DAYS_AGO]
 
     # 아직 캐시가 없는 가장 오래된 날짜부터 오늘까지 한 번에 요청 (오늘은 항상 새로 받음)
-    if cache_2days_ago is None:
-        fetch_from = TWO_DAYS_AGO
-    elif cache_yesterday is None:
-        fetch_from = YESTERDAY
-    else:
-        fetch_from = TODAY
+    fetch_from = min(missing) if missing else TODAY
     print(f"  캐시 확인 완료 — API 요청 범위: {fetch_from} ~ {TODAY} (관측소당 1회)")
-    if cache_yesterday is not None:
-        print(f"    · 어제({YESTERDAY}) 데이터는 캐시 사용")
-    if cache_2days_ago is not None:
-        print(f"    · 2일전({TWO_DAYS_AGO}) 데이터는 캐시 사용")
-
-    new_yesterday_cache: dict = {} if cache_yesterday is None else None
-    new_2days_cache: dict = {} if cache_2days_ago is None else None
+    print(f"    · 지난 {OBS_CACHE_KEEP_DAYS}일 중 {OBS_CACHE_KEEP_DAYS - len(missing)}일은 저장된 자료 사용")
+    new_caches: dict = {d: {} for d in missing}
 
     for i, st in enumerate(stations, 1):
         cd = st.get("obsvtrCd", "")
@@ -356,23 +360,20 @@ def collect() -> list[dict]:
                     break
 
         # 이번에 새로 받은 레코드를 날짜별로 분리
-        recs_today, recs_yesterday_new, recs_2days_new = [], [], []
+        by_date: dict = {}
         for r in recs_range:
-            d = extract_date(r, time_key)
-            if d == TODAY:
-                recs_today.append(r)
-            elif d == YESTERDAY:
-                recs_yesterday_new.append(r)
-            elif d == TWO_DAYS_AGO:
-                recs_2days_new.append(r)
-
-        # 어제/2일전은 캐시가 있으면 캐시를 쓰고, 없으면 이번에 새로 받은 것을 캐시 대상으로 저장
-        recs_yesterday = cache_yesterday.get(cd, []) if cache_yesterday is not None else recs_yesterday_new
-        recs_2days_ago = cache_2days_ago.get(cd, []) if cache_2days_ago is not None else recs_2days_new
-        if new_yesterday_cache is not None:
-            new_yesterday_cache[cd] = recs_yesterday_new
-        if new_2days_cache is not None:
-            new_2days_cache[cd] = recs_2days_new
+            by_date.setdefault(extract_date(r, time_key), []).append(r)
+        recs_today = by_date.get(TODAY, [])
+        # 지난 날짜는 캐시가 있으면 캐시를, 없으면 이번에 받은 것을 쓰고 캐시 대상으로 저장
+        recs_past = {}
+        for d in past_dates:
+            if caches[d] is not None:
+                recs_past[d] = caches[d].get(cd, [])
+            else:
+                recs_past[d] = by_date.get(d, [])
+                new_caches[d][cd] = recs_past[d]
+        recs_yesterday = recs_past[YESTERDAY]
+        recs_2days_ago = recs_past[TWO_DAYS_AGO]
 
         recs_for_avg = [r for r in recs_today if extract_time(r, time_key) <= AVG_TIME_TO_HHMM]
         today_avg = avg_temp(recs_for_avg, temp_key)
@@ -394,6 +395,22 @@ def collect() -> list[dict]:
                         last_temp = t
                         break
 
+        # 상세 그래프용: 지난 10일+오늘의 00:00~13:15 평균, 최근 72시간 매시 정각 수온
+        def _day_avg(recs):
+            return avg_temp([r for r in recs if extract_time(r, time_key) <= AVG_TIME_TO_HHMM], temp_key)
+        hourly_map = {}
+        for d in [past_dates[2], TWO_DAYS_AGO, YESTERDAY, TODAY]:
+            for r in (recs_past.get(d) if d != TODAY else recs_today) or []:
+                hm = extract_time(r, time_key)
+                if hm.endswith(":00"):
+                    t_h = extract_temp(r, temp_key)
+                    if t_h is not None:
+                        hourly_map[f"{d} {hm}"] = t_h
+        HISTORY[nm] = {
+            "d": [_day_avg(recs_past[d]) for d in reversed(past_dates)] + [today_avg],
+            "h": [hourly_map.get(k) for k in HISTORY_HOURS],
+        }
+
         results.append({
             "관측소코드": cd, "관측소명": nm, "해역": sea,
             "금일수온": today_avg, "전일수온": yest_avg, "전일대비": diff_vs_yesterday,
@@ -404,12 +421,10 @@ def collect() -> list[dict]:
     print(f"\r  {'█'*20}  100%  완료!{' '*30}")
 
     # 이번에 새로 수집한 (이미 지나간) 날짜 데이터를 캐시로 저장 — 다음 실행부터는 재요청 안 함
-    if new_yesterday_cache is not None:
-        save_obs_cache(YESTERDAY, new_yesterday_cache)
-        print(f"  💾 어제({YESTERDAY}) 데이터 캐시 저장 완료")
-    if new_2days_cache is not None:
-        save_obs_cache(TWO_DAYS_AGO, new_2days_cache)
-        print(f"  💾 2일전({TWO_DAYS_AGO}) 데이터 캐시 저장 완료")
+    for d, data in new_caches.items():
+        save_obs_cache(d, data)
+    if new_caches:
+        print(f"  💾 지난 날짜 {len(new_caches)}일치 캐시 저장 완료")
 
     return results
 
@@ -741,10 +756,10 @@ def _build_markers_js(hot: list[dict], field: str, fmt_diff_fn, mode: str = "hig
             )
 
         popup_html = (
-            f"<div class='popup-inner'><div class='popup-rank'>#{i}</div>"
-            f"<div class='popup-name'>{nm}</div><div class='popup-sea'>{sea}</div>"
-            f"<div class='popup-temp'>{t:.1f}<span class='unit'> °C</span></div>{extra_row}"
-            f"{diff_rows}</div>"
+            f"<div class='popup-inner' data-k='{'h' if field == '최근관측온도' else 'd'}'>"
+            f"<div class='popup-head'><div class='popup-name'>{nm}</div><button class='detail-btn' type='button'>상세</button></div>"
+            f"<div class='popup-body'><div class='popup-temp'>{t:.1f}<span class='unit'> °C</span></div>{extra_row}"
+            f"{diff_rows}</div></div>"
         )
         icon_html = f"<div class='temp-marker' style='width:{size}px;height:{size}px;background:{bg};border:{border_css};font-size:{font_size}px;'>{label}</div>"
         marker_lines.append(
@@ -752,6 +767,92 @@ def _build_markers_js(hot: list[dict], field: str, fmt_diff_fn, mode: str = "hig
             f".addTo({group_var}).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:220}});"
         )
     return "\n".join(marker_lines), no_coord
+
+
+# ── 관측소 팝업 '상세' 그래프 (대시보드에 그대로 들어가는 CSS·JS) ──
+DETAIL_POPUP_HTML = r"""<style>
+.popup-head{display:flex;align-items:center;gap:10px;margin:0 18px 6px 0}
+.popup-head .popup-name{margin:0}
+.detail-btn{flex:none;padding:4px 10px;border-radius:8px;border:1px solid #ffffff1a;background:#303030;color:#fff;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+.detail-btn:hover{background:#3a3a3a;border-color:#777}
+.popup-chart{position:relative;width:270px;height:170px}
+.popup-chart-msg{font-size:12px;color:#9e9e9e;padding:30px 0;text-align:center;width:270px}
+</style>
+<script>
+(function(){
+ let hist = null;
+ const load = () => hist || (hist = fetch('history.json?t=' + Date.now()).then(r => { if (!r.ok) throw 0; return r.json(); }).catch(e => { hist = null; throw e; }));
+ const fmt = t => t == null ? '-' : t.toFixed(1);
+ const BLUE = '#3182f6';
+ function draw(box, H, v, k) {
+  const hourDate = i => { const d = new Date(H.h0 + ':00'); d.setHours(d.getHours() + i); return d; };
+  let labels, data, raw = null;
+  if (k === 'd') {
+   labels = H.days.map((x, i) => i === H.days.length - 1 ? '오늘' : +x.slice(8) + '일');
+   data = v.d;
+  } else {
+   labels = v.h.map((_, i) => { const d = hourDate(i); return (d.getMonth() + 1) + '/' + d.getDate(); });
+   raw = v.h;
+   data = v.h.map((x, i) => { if (x == null) return null; const w = v.h.slice(Math.max(0, i - 2), i + 3).filter(y => y != null); return w.reduce((a, b) => a + b) / w.length; });
+  }
+  const vals = (raw || data).map((x, i) => [x, i]).filter(p => p[0] != null);
+  if (!vals.length) { box.outerHTML = '<div class="popup-chart-msg">최근 자료가 없습니다</div>'; return null; }
+  const hi = vals.reduce((m, p) => p[0] > m[0] ? p : m), lo = vals.reduce((m, p) => p[0] < m[0] ? p : m), last = vals[vals.length - 1];
+  const marks = { id: 'marks', afterDatasetsDraw(c) {
+   const m = c.getDatasetMeta(0), g = c.ctx, area = c.chartArea;
+   g.save(); g.font = '600 11px KakaoSmall, sans-serif'; g.textBaseline = 'middle';
+   const tag = (i, text, up) => { const p = m.data[i]; if (!p) return; const w = g.measureText(text).width;
+    g.fillStyle = '#9e9e9e'; g.fillText(text, Math.min(Math.max(p.x - w / 2, area.left), area.right - w), p.y + (up ? -16 : 15)); };
+   tag(hi[1], '최고 ' + fmt(hi[0]), true);
+   if (lo[1] !== hi[1]) tag(lo[1], '최저 ' + fmt(lo[0]), false);
+   const p = m.data[last[1]];
+   if (p) { g.beginPath(); g.arc(p.x, p.y, 5, 0, 7); g.fillStyle = BLUE; g.fill(); g.lineWidth = 2; g.strokeStyle = '#262626'; g.stroke(); }
+   g.restore(); } };
+  const guide = { id: 'guide', afterDraw(c) {
+   const a = c.tooltip && c.tooltip.getActiveElements && c.tooltip.getActiveElements(); if (!a || !a.length) return;
+   const g = c.ctx, x = a[0].element.x; g.save(); g.strokeStyle = '#ffffff33'; g.lineWidth = 1; g.setLineDash([3, 3]);
+   g.beginPath(); g.moveTo(x, c.chartArea.top); g.lineTo(x, c.chartArea.bottom); g.stroke(); g.restore(); } };
+  return new Chart(box.querySelector('canvas'), {
+   type: 'line', plugins: [marks, guide],
+   data: { labels, datasets: [{ data, borderColor: BLUE, borderWidth: 2.5, borderCapStyle: 'round', borderJoinStyle: 'round', fill: true,
+    backgroundColor: c => { const ar = c.chart.chartArea; if (!ar) return 'transparent'; const gr = c.chart.ctx.createLinearGradient(0, ar.top, 0, ar.bottom);
+     gr.addColorStop(0, 'rgba(49,130,246,.32)'); gr.addColorStop(1, 'rgba(49,130,246,0)'); return gr; },
+    pointRadius: 0, pointHoverRadius: 5, pointHoverBackgroundColor: BLUE, pointHoverBorderColor: '#262626', pointHoverBorderWidth: 2,
+    spanGaps: true, tension: .35, cubicInterpolationMode: 'monotone' }] },
+   options: { responsive: true, maintainAspectRatio: false, animation: { duration: 500 },
+    layout: { padding: { top: 18, bottom: 4, left: 2, right: 8 } }, interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { display: false }, tooltip: { backgroundColor: '#3a3a3a', titleColor: '#9e9e9e', bodyColor: '#fff',
+     titleFont: { size: 11, weight: '400' }, bodyFont: { size: 14, weight: '700' }, padding: 10, cornerRadius: 10, displayColors: false, caretSize: 0,
+     callbacks: {
+      title: it => { const i = it[0].dataIndex; if (k === 'd') return i === H.days.length - 1 ? '오늘' : (+H.days[i].slice(5, 7)) + '월 ' + (+H.days[i].slice(8)) + '일';
+       const d = hourDate(i); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + d.getHours() + '시'; },
+      label: it => { const x = (raw || data)[it.dataIndex]; return x == null ? '자료 없음' : x.toFixed(1) + '°C'; } } } },
+    scales: { x: { border: { display: false }, grid: { display: false },
+      ticks: { color: '#7e7e7e', font: { size: 10 }, maxRotation: 0, autoSkip: false,
+       callback: (_, i) => k === 'd' ? (i === 0 || i === 5 || i === labels.length - 1 ? labels[i] : '') : (hourDate(i).getHours() === 0 ? labels[i] : '') } },
+     y: { display: false, grace: '18%' } } } });
+ }
+ document.addEventListener('click', e => {
+  const btn = e.target.closest && e.target.closest('.detail-btn'); if (!btn) return;
+  const inner = btn.closest('.popup-inner'); if (!inner) return;
+  const k = inner.dataset.k || 'd', name = inner.querySelector('.popup-name').textContent;
+  const map = (typeof maps !== 'undefined' ? maps : []).find(m => m && m._popup && m._popup._contentNode && m._popup._contentNode.contains(inner));
+  const relayout = () => { if (map && map._popup) { map._popup.options.maxWidth = 320; map._popup._updateLayout(); map._popup._updatePosition(); const pc = map._popup._container.getBoundingClientRect(), mc = map.getContainer().getBoundingClientRect();
+   const dy = pc.top - mc.top - 56, dx = Math.min(0, pc.left - mc.left - 10) || Math.max(0, pc.right - mc.right + 62);
+   if (dy < 0 || dx) map.panBy([dx, Math.min(0, dy)]); } };
+  btn.remove();
+  const body = inner.querySelector('.popup-body'); if (body) body.remove();
+  const box = document.createElement('div'); box.className = 'popup-chart'; box.innerHTML = '<canvas></canvas>';
+  inner.appendChild(box); relayout();
+  load().then(H => {
+   const v = H.s[name];
+   if (!v || typeof Chart === 'undefined') { box.outerHTML = '<div class="popup-chart-msg">최근 자료가 없습니다</div>'; relayout(); return; }
+   draw(box, H, v, k);
+  }).catch(() => { box.outerHTML = '<div class="popup-chart-msg">자료를 불러오지 못했습니다</div>'; relayout(); });
+ });
+})();
+</script>
+"""
 
 
 def _haversine_km(lat1, lng1, lat2, lng2) -> float:
@@ -3136,7 +3237,7 @@ if (host.querySelector('button')) old.style.display = 'none';
  setTimeout(()=>dispatchEvent(new Event('resize')),100);
 }})();
 </script>
-<button id="side-btn" type="button" aria-label="메뉴 접기/펼치기" title="메뉴 접기/펼치기"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+{DETAIL_POPUP_HTML}<button id="side-btn" type="button" aria-label="메뉴 접기/펼치기" title="메뉴 접기/펼치기"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
 <div id="side-dim"></div>
 <script>
 (function(){{
@@ -3247,6 +3348,15 @@ def main():
             print(f"  {'✅' if ok_w else '❌'} 위젯용 stations.json {'업로드 완료' if ok_w else '업로드 실패'}")
         except Exception as e:
             print(f"[!!] stations.json 오류: {e}")
+        # 관측소 상세 그래프용 자료(history.json)
+        try:
+            hist_text = build_history_json()
+            with open(os.path.join(SCRIPT_DIR, "history.json"), "w", encoding="utf-8") as f:
+                f.write(hist_text)
+            ok_h = upload_text_to_github("history.json", hist_text)
+            print(f"  {'✅' if ok_h else '❌'} 상세 그래프용 history.json {'업로드 완료' if ok_h else '업로드 실패'}")
+        except Exception as e:
+            print(f"[!!] history.json 오류: {e}")
     print()
 
 if __name__ == "__main__":
