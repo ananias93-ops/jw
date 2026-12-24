@@ -28,20 +28,7 @@
    "resultMsg": "success"
   },
   "body": {
-   "item": [
-    {
-     "srcode": "20261210133734126CFS",
-     "board_subject": "해파리 모니터링 주간보고 32회차(2026년 12월 10일)",
-     "board_writer": "기후변화연구과",
-     "inpt_date": "2026-12-10",
-     "board_context": "<p>해파리 모니터링 주간보고 32회차(2026년 12월 10일)</p>",
-     "item2": [
-      {
-       "board_file": "https://nifs.go.kr/cmmnFile/getCmmnFile.do?FILE_ID=DX5-1796877427643-1"
-      }
-     ]
-    }
-   ]
+   "item": []
   }
  },
  "flash_detail": {
