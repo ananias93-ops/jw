@@ -61,6 +61,10 @@ CACHE_FILE_PATH  = os.path.join(SCRIPT_DIR, "damage_history_cache.json")
 OBS_CACHE_DIR = os.path.join(SCRIPT_DIR, "obs_cache")
 TWO_DAYS_AGO  = (_today - timedelta(days=2)).isoformat()
 
+# ── 저수온/고수온 기본 화면: 한국시간 기준 5~10월은 고수온, 11~4월은 저수온 ──
+_KST_MONTH   = (datetime.utcnow() + timedelta(hours=9)).month
+DEFAULT_MODE = "high" if 5 <= _KST_MONTH <= 10 else "low"
+
 
 def _obs_cache_path(obs_date: str) -> str:
     return os.path.join(OBS_CACHE_DIR, f"obs_{obs_date}.json")
@@ -566,7 +570,7 @@ def build_stations_json(results: list[dict], generated_at: str) -> str:
         when = r.get("최근관측")
         rows.append([str(r["관측소코드"]), r["관측소명"], r["해역"], r1(today), r1(r.get("전일수온")),
                      r1(r.get("2일전수온")), r1(last), None if when in (None, "—") else when])
-    return json.dumps({"at": f"{TODAY}T{generated_at[:5]}", "d": rows}, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps({"at": f"{TODAY}T{generated_at[:5]}", "m": DEFAULT_MODE, "d": rows}, ensure_ascii=False, separators=(",", ":"))
 
 def restore_from_live_dashboard() -> None:
     """GitHub 서버 실행용: 게시된 대시보드(index.html)에서 피해현황 숫자와 특보 해역도를 꺼내
@@ -770,6 +774,464 @@ def _build_markers_js(hot: list[dict], field: str, fmt_diff_fn, mode: str = "hig
 
 
 # ── 관측소 팝업 '상세' 그래프 (대시보드에 그대로 들어가는 CSS·JS) ──
+# ── 적조 / 산소부족 물덩어리 화면 (좌측 상단 타이틀 버튼으로 전환) ──
+# 자료는 저장소의 redtide_data.js, hypoxia_data.js, hypoxia_png_1.js, hypoxia_png_2.js 에서
+# 그 화면을 처음 열 때 불러온다. (나중에 적조·산소부족 수집 프로그램이 이 파일들만 새로 만들면 됨)
+VIEWS_HTML = r"""<!-- ── 적조 / 산소부족 물덩어리 화면 (타이틀 버튼으로 전환) ── -->
+<div class="vside" id="side-rt">
+ <div class="v-hd"><span class="v-lbl">적조생물</span><select class="v-year" id="rt-year" aria-label="연도" hidden></select></div>
+ <div class="v-seg" id="rt-tox" role="group" aria-label="적조생물"></div>
+ <button class="v-sp" id="rt-sp" aria-expanded="false" hidden></button>
+ <div class="v-spl" id="rt-spl" role="group" aria-label="종 선택" hidden></div>
+ <div class="v-date"><button id="rt-prev" aria-label="이전 속보">‹</button><button class="v-day" id="rt-day" aria-label="날짜 선택" aria-expanded="false"></button><button id="rt-next" aria-label="다음 속보">›</button></div>
+ <div class="v-cal" id="rt-cal" hidden></div>
+ <div class="v-bar"><button class="v-play" id="rt-play" aria-label="재생"></button><input type="range" class="v-range" id="rt-range" step="any" min="0" value="0" aria-label="속보 날짜"></div>
+ <div class="v-body" id="rt-body"><p class="v-empty">자료를 불러오는 중이에요…</p></div>
+ <p class="v-up" id="rt-up"></p>
+</div>
+<div class="vside" id="side-hx">
+ <div class="v-hd"><span class="v-lbl">해역</span><select class="v-year" id="hx-year" aria-label="연도" hidden></select></div>
+ <div class="v-seg v-seg4" id="hx-tox" role="group" aria-label="해역"></div>
+ <div class="v-date"><button id="hx-prev" aria-label="이전 속보">‹</button><button class="v-day" id="hx-day" aria-label="날짜 선택" aria-expanded="false"></button><button id="hx-next" aria-label="다음 속보">›</button></div>
+ <div class="v-cal" id="hx-cal" hidden></div>
+ <div class="v-bar"><button class="v-play" id="hx-play" aria-label="재생"></button><input type="range" class="v-range" id="hx-range" step="any" min="0" value="0" aria-label="속보 날짜"></div>
+ <div class="v-body" id="hx-body"><p class="v-empty">자료를 불러오는 중이에요…</p></div>
+</div>
+<div class="vpanel" id="vp-rt">
+ <div class="v-map" id="rt-map"></div>
+ <div class="basemap-btn-group v-bm" aria-label="배경지도 선택"><button type="button" class="basemap-btn" data-mode="night">흑색지도</button><button type="button" class="basemap-btn" data-mode="white">백색지도</button><button type="button" class="basemap-btn" data-mode="satellite">영상지도</button></div>
+ <div class="v-ov"><button type="button" id="rt-farm" aria-pressed="false">양식장</button></div>
+</div>
+<div class="vpanel" id="vp-hx">
+ <div class="v-map" id="hx-map"></div>
+ <div class="basemap-btn-group v-bm" aria-label="배경지도 선택"><button type="button" class="basemap-btn" data-mode="night">흑색지도</button><button type="button" class="basemap-btn" data-mode="white">백색지도</button><button type="button" class="basemap-btn" data-mode="satellite">영상지도</button></div>
+ <div class="v-ov"><button type="button" id="hx-name" aria-pressed="false">정점 이름</button><button type="button" id="hx-fld" aria-pressed="true">분포도</button><button type="button" id="hx-farm" aria-pressed="false">양식장</button></div>
+</div>
+<div class="v-hist" id="hx-hist" hidden><div class="box" role="dialog" aria-modal="true" aria-label="해역 추이" tabindex="-1"></div></div>
+<style>
+/* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 ── */
+.vside,.vpanel{display:none;}
+body.v-rt .map-panel,body.v-rt .damage-panel,body.v-hx .map-panel,body.v-hx .damage-panel{display:none!important;}
+body.v-rt header>*:not(.fd-title):not(#side-rt),body.v-hx header>*:not(.fd-title):not(#side-hx){display:none!important;}
+body.v-rt #side-rt,body.v-hx #side-hx{display:block;}
+body.v-rt #vp-rt,body.v-hx #vp-hx{display:block;}
+.vpanel{position:relative;flex:1;width:100%;height:100vh;height:100dvh;min-width:0;}
+.v-map{position:absolute;inset:0;background:#1b1b1b;}
+.vpanel .basemap-btn-group{transition:margin-left .2s;}
+@media (min-width:701px){ body:not(.side-closed) .vpanel .basemap-btn-group{margin-left:256px;} }
+
+/* 지도 위 버튼 */
+.v-ov{position:absolute;top:10px;right:10px;z-index:1200;display:flex;gap:6px;}
+.v-ov button{height:36px;padding:0 14px;border:1px solid #ffffff1a;border-radius:12px;background:#262626;color:#d4d4d4;font-size:12.5px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px #0003;white-space:nowrap;}
+.v-ov button:hover{color:#fff;border-color:#777;}
+.v-ov button[aria-pressed="true"]{background:#f1f1f1;border-color:#f1f1f1;color:#1b1b1b;}
+@media (max-width:700px){ .v-ov{top:52px;right:7px;flex-direction:column;align-items:flex-end;} .v-ov button{height:32px;padding:0 11px;font-size:11.5px;} }
+
+/* 왼쪽 메뉴 */
+.vside{color:#fff;font-size:13px;line-height:1.5;padding:0 2px;}
+.vside button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left;}
+.vside [hidden]{display:none!important;}
+.v-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px;min-height:34px;}
+.v-lbl{font-size:11px;color:#777;}
+.v-year{-webkit-appearance:none;appearance:none;height:32px;padding:0 26px 0 12px;border:1px solid #ffffff1a;border-radius:10px;color:#fff;font-size:12.5px;cursor:pointer;background:#1b1b1b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='7'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239e9e9e' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 10px center;}
+.v-seg{display:flex;flex-wrap:wrap;gap:3px;margin-top:8px;padding:3px;background:#1b1b1b;border:1px solid #ffffff1a;border-radius:12px;}
+.v-seg button{flex:1 1 0;min-width:0;height:32px;text-align:center;border-radius:8px;color:#9e9e9e;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.v-seg4 button{flex:0 0 calc(25% - 3px);}
+.v-seg button:hover{color:#fff;}
+.v-seg button[aria-pressed="true"]{background:#f1f1f1;color:#1b1b1b;}
+.v-sp{display:flex!important;align-items:center;justify-content:space-between;width:100%;min-height:40px;margin-top:6px;padding:6px 12px!important;background:#262626!important;border:1px solid #ffffff1a!important;border-radius:10px;font-weight:600;}
+.v-sp[hidden]{display:none!important;}
+.v-sp:after{content:"";width:6px;height:6px;border:solid #9e9e9e;border-width:0 2px 2px 0;transform:rotate(45deg);margin:-4px 2px 0 10px;flex-shrink:0;}
+.v-sp small,.v-spl small{display:block;color:#9e9e9e;font-size:11px;font-weight:400;}
+.v-spl{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:4px;margin-top:4px;max-height:300px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#525252 transparent;}
+.v-spl button{display:flex;justify-content:space-between;align-items:center;width:100%;padding:7px 9px;border-radius:8px;font-size:12.5px;}
+.v-spl button:hover{background:#303030;}
+.v-spl button[aria-pressed="true"]{background:#f1f1f1;color:#1b1b1b;}
+.v-spl button[aria-pressed="true"] small{color:#525252;}
+.v-spl u{text-decoration:none;text-align:right;font-size:12px;white-space:nowrap;margin-left:10px;}
+.v-date{display:flex;align-items:center;margin-top:10px;}
+.v-date button{width:36px;height:36px;text-align:center!important;font-size:20px;line-height:1;color:#9e9e9e;border-radius:10px;}
+.v-date button:hover{background:#262626;color:#fff;}
+.v-date button:disabled{opacity:.25;cursor:default;background:none;}
+.v-date .v-day{flex:1;width:auto;font-size:14px;font-weight:700;color:#fff;text-align:center!important;}
+.v-day:after{content:"";display:inline-block;width:5px;height:5px;border:solid #9e9e9e;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 0 3px 8px;}
+.v-cal{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:8px;margin:4px 0 8px;}
+.v-cal .mv{display:flex;align-items:center;}
+.v-cal .mv button{width:32px;height:32px;text-align:center;font-size:18px;color:#9e9e9e;border-radius:8px;}
+.v-cal .mv button:hover{background:#303030;}
+.v-cal .mv button:disabled{opacity:.25;}
+.v-cal .mv span{flex:1;text-align:center;font-weight:600;}
+.v-cal table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4px;}
+.v-cal th{font-size:10.5px;font-weight:400;color:#9e9e9e;padding:3px 0;}
+.v-cal td{padding:1px;text-align:center;font-size:12px;color:#525252;height:30px;}
+.v-cal td button{width:28px;height:28px;text-align:center;border-radius:50%;color:#fff;font-weight:600;background:#3a3a3a;font-size:12px;}
+.v-cal td button:hover{background:#4d4d4d;}
+.v-cal td button.ar{color:#f66570;}
+.v-cal td button[aria-pressed="true"]{background:#f1f1f1;color:#1b1b1b;}
+.v-cal td button.ar[aria-pressed="true"]{color:#e42939;}
+.v-cal p{margin:6px 4px 0;font-size:11px;color:#9e9e9e;}
+.v-bar{display:flex;align-items:center;margin-top:4px;padding:0 4px;}
+.v-play{width:34px;height:34px;flex-shrink:0;border-radius:50%;background:#303030!important;display:flex;align-items:center;justify-content:center;margin-right:10px;}
+.v-play:hover{background:#3a3a3a!important;}
+.v-play:disabled{opacity:.3;cursor:default;}
+.v-play:before{content:"";border-style:solid;border-width:6px 0 6px 9px;border-color:transparent transparent transparent #fff;margin-left:3px;}
+.v-play.on:before{width:9px;height:11px;border-width:0 3px;border-color:#fff;margin:0;}
+.v-range{-webkit-appearance:none;appearance:none;width:100%;height:22px;background:none;margin:0;cursor:pointer;}
+.v-range::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:#525252;}
+.v-range::-moz-range-track{height:4px;border-radius:2px;background:#525252;}
+.v-range::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;margin-top:-6px;}
+.v-range::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:#fff;}
+.v-body h2{font-size:13.5px;margin:18px 8px 4px;font-weight:700;color:#fff;}
+.v-body .it{display:flex;align-items:center;width:100%;padding:8px;border-radius:10px;}
+.v-body button.it:hover{background:#262626;}
+.v-body .it i{margin-right:10px;width:9px;height:9px;border-radius:50%;flex-shrink:0;}
+.v-body .it span{flex:1;min-width:0;}
+.v-body .it b{display:block;font-weight:600;font-size:13px;word-break:keep-all;}
+.v-body .it small{display:block;color:#9e9e9e;font-size:11.5px;}
+.v-body .it u{margin-left:10px;text-decoration:none;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;}
+.v-body .it u small{font-weight:400;}
+.v-empty{color:#9e9e9e;margin:8px;}
+.v-body .big{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:12px 14px;margin-top:14px;}
+.v-body .big small{display:block;color:#9e9e9e;font-size:11.5px;}
+.v-body .big strong{display:block;font-size:20px;letter-spacing:-.02em;margin:2px 0;}
+.v-body .ha{font-style:normal;color:#f66570;font-size:12px;font-weight:600;}
+.v-body .cap{color:#9e9e9e;font-size:11.5px;margin:0 8px 4px;}
+.v-body .src{white-space:pre-line;color:#d4d4d4;font-size:12px;line-height:1.65;margin:4px 0 0;}
+.v-body .lnk{display:inline-block;margin:8px 8px 0;color:#8fc4ff;font-size:12px;}
+.v-body .so .lnk{margin-left:0;}
+.v-body details{margin:12px 0 0;}
+.v-body summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:13.5px;font-weight:700;padding:6px 8px;border-radius:10px;}
+.v-body summary:hover{background:#262626;}
+.v-body summary::-webkit-details-marker{display:none;}
+.v-body summary:after{content:"";width:6px;height:6px;border:solid #9e9e9e;border-width:0 2px 2px 0;transform:rotate(45deg);margin:-3px 4px 0;}
+.v-body details[open] summary:after{transform:rotate(225deg);margin-top:4px;}
+.v-body summary em{font-style:normal;color:#9e9e9e;font-weight:500;margin-left:6px;font-size:12px;}
+.v-body .so{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:4px 6px 10px;margin-top:6px;}
+.v-body .so summary{font-size:12.5px;}
+.v-body .so .src,.v-body .so .lnk{padding:0 8px;}
+.v-up{color:#777;font-size:11px;margin:18px 8px 0;}
+
+/* 지도 안 글자·팝업 */
+.vpanel .leaflet-container{background:#1b1b1b;}
+.vpanel .leaflet-popup-content-wrapper{background:#262626;color:#fff;border:1px solid #ffffff1a;border-radius:12px;box-shadow:0 4px 20px #0008;}
+.vpanel .leaflet-popup-tip{background:#262626;}
+.vpanel .leaflet-popup-content{margin:14px 16px;min-width:200px;max-height:280px;overflow:auto;font-size:13px;line-height:1.5;}
+.vpanel .leaflet-container a.leaflet-popup-close-button{color:#9e9e9e;top:6px;right:6px;}
+.vpanel .leaflet-control-attribution{background:none!important;color:#777!important;font-size:10px;}
+.vpanel .leaflet-control-attribution a{color:#888!important;}
+.vpanel .pp b{font-size:14px;display:block;padding-right:14px;}
+.vpanel .pp .r{margin-top:10px;display:flex;justify-content:space-between;gap:16px;}
+.vpanel .pp .r span:last-child{text-align:right;font-weight:600;white-space:nowrap;}
+.vpanel .pp small{display:block;color:#9e9e9e;font-weight:400;font-size:11.5px;}
+.vpanel .more{display:block;width:100%;height:34px;margin-top:12px;border:0;border-radius:10px;background:#3a3a3a;color:#fff;font-weight:600;font-size:12.5px;text-align:center;cursor:pointer;}
+.vpanel .more:hover{background:#4a4a4a;}
+.vpanel .lb,.vpanel .city{background:none;border:0;box-shadow:none;padding:0;white-space:nowrap;text-shadow:0 0 4px #000,0 0 4px #000,0 0 6px #000;}
+.vpanel .lb:before{display:none;}
+.vpanel .lb{color:#fff;font-size:12px;font-weight:600;transition:opacity .35s ease;}
+.vpanel .city{color:#9e9e9e;font-size:11.5px;text-align:center;}
+.vpanel .lb.off,.vpanel .city.off{opacity:0!important;}
+.vpanel .lb.hv{opacity:1!important;}
+.vpanel.no-city .leaflet-city-pane{display:none;}
+.vpanel .leaflet-image-layer{image-rendering:auto;}
+
+/* 해역 추이 창 */
+.v-hist{position:fixed;inset:0;z-index:2000;background:#0009;display:flex;align-items:center;justify-content:center;padding:20px;}
+.v-hist[hidden]{display:none;}
+.v-hist .box{width:560px;max-width:100%;max-height:100%;overflow-y:auto;background:#262626;border:1px solid #ffffff1a;border-radius:16px;padding:20px 22px 22px;outline:none;color:#fff;font-size:13px;scrollbar-width:thin;scrollbar-color:#525252 transparent;}
+.v-hist .top{display:flex;justify-content:space-between;align-items:center;}
+.v-hist .top h2{margin:0;font-size:18px;}
+.v-hist .x{width:32px;height:32px;border:1px solid #ffffff1a;border-radius:8px;background:#303030;color:#d4d4d4;font-size:18px;line-height:1;cursor:pointer;}
+.v-hist .x:hover{background:#3a3a3a;color:#fff;}
+.v-hist .ch{position:relative;}
+.v-hist .tip{position:absolute;top:14px;z-index:2;background:#3a3a3a;border-radius:10px;padding:8px 12px;font-size:12px;white-space:nowrap;pointer-events:none;box-shadow:0 4px 16px #0008;}
+.v-hist .tip div{margin-top:3px;}
+.v-hist .tip small{display:block;color:#b8b8b8;font-size:11px;}
+.v-hist .go{cursor:pointer;}
+.v-hist .go:hover td{background:#303030;}
+.v-hist .note{color:#9e9e9e;font-size:11.5px;margin:6px 0 0;}
+.v-hist .sum{color:#d4d4d4;margin:12px 0 0;font-size:12.5px;}
+.v-hist svg{display:block;width:100%;height:auto;margin-top:10px;}
+.v-hist h3{font-size:13.5px;margin:18px 0 4px;}
+.v-hist table{width:100%;border-collapse:collapse;font-size:12.5px;}
+.v-hist td{padding:8px 0;border-top:1px solid #ffffff1a;vertical-align:top;}
+.v-hist td+td{padding-left:10px;}
+.v-hist td:last-child{text-align:right;font-weight:600;white-space:nowrap;}
+.v-hist td small{display:block;color:#9e9e9e;font-weight:400;font-size:11px;}
+.v-hist .yc{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;}
+@media (max-width:700px){ .v-hist{padding:0;align-items:flex-end;} .v-hist .box{border-radius:16px 16px 0 0;max-height:92%;padding:18px 16px;} }
+</style>
+<script>
+/* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 ── */
+(function(){
+var TITLES={suon:'고·저수온 현황',redtide:'적조 현황',hypoxia:'산소부족 물덩어리 현황'};
+var CLS={redtide:'v-rt',hypoxia:'v-hx'};
+var header=document.querySelector('header');
+['side-rt','side-hx'].forEach(function(id){header.appendChild(document.getElementById(id))});
+var V={cur:'suon',redtide:{key:'rt'},hypoxia:{key:'hx'}};
+var mobile=matchMedia('(max-width:700px)');
+
+/* ── 공통: 배경지도, 양식장, 도시 이름, 지도 맞춤 ── */
+function sidePad(){return(!document.body.classList.contains('side-closed')&&!mobile.matches)?256:0}
+function fitTo(map,b,o){o=o||{};var p=o.padding||[24,24];map.fitBounds(b,{paddingTopLeft:[p[0]+sidePad(),p[1]+44],paddingBottomRight:[p[0],p[1]],maxZoom:o.maxZoom,animate:false})}
+function setBM(v,mode){if(!v.map||v.bm===mode)return;var ls=v.layers;Object.keys(ls).forEach(function(m){if(m!==mode&&v.map.hasLayer(ls[m]))v.map.removeLayer(ls[m])});if(!v.map.hasLayer(ls[mode]))ls[mode].addTo(v.map);v.bm=mode;if(v.onBM)v.onBM(mode);
+ var p=document.getElementById('vp-'+v.key);p.classList.toggle('no-city',mode==='white');
+ p.querySelectorAll('.v-bm .basemap-btn').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-mode')===mode)})}
+function mkBase(v,map){v.map=map;v.layers=buildBaseLayers();setBM(v,V.bm||'night');
+ document.querySelector('#vp-'+v.key+' .v-bm').addEventListener('click',function(e){var b=e.target.closest('[data-mode]');if(b)setBM(v,b.getAttribute('data-mode'))})}
+function mkCities(map,labels){return labels.map(function(c){return L.marker([c[1],c[2]],{pane:'city',interactive:false,keyboard:false,icon:L.divIcon({className:'city',html:c[0],iconSize:[56,18]})}).addTo(map)})}
+function mkFarms(map,pane,renderer){var g=window.AQUACULTURE_FARMS_GEOJSON;if(!g||!g.features)return null;
+ var st=function(f){var m=FARM_CATEGORY_META[(f.properties||{}).cat]||FARM_CATEGORY_META.mixed;return{color:m.color,weight:1,opacity:.9,fillColor:m.color,fillOpacity:.3}};
+ var lay=L.geoJSON(g,{pane:pane,renderer:renderer,coordsToLatLng:function(c){return L.latLng(c[1]+FARM_OFFSET.lat,c[0]+FARM_OFFSET.lng)},style:st,
+  onEachFeature:function(f,l){l.bindPopup(function(){return farmPopupHtml(f.properties)},{className:'farm-popup',maxWidth:290});l.on('mouseover',function(){l.setStyle({weight:2.5,fillOpacity:.65})});l.on('mouseout',function(){lay.resetStyle(l)})}});
+ return lay}
+function load(src,ready,cb,fail){if(ready())return cb();var s=document.createElement('script');s.src=src;s.onload=function(){ready()?cb():fail()};s.onerror=fail;document.head.appendChild(s)}
+function failMsg(id){return function(){var b=document.getElementById(id);if(b)b.innerHTML='<p class="v-empty">자료를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.</p>'}}
+
+/* ── 화면 바꾸기 ── */
+function curBM(){if(V.cur==='suon'){var i=document.getElementById('panel-1').classList.contains('active')?1:0;return basemapMode[i]}return V[V.cur].bm||'night'}
+function setView(v,quiet){if(!TITLES[v])v='suon';var bm=curBM();V.bm=bm;V.cur=v;
+ document.body.classList.remove('v-rt','v-hx');if(CLS[v])document.body.classList.add(CLS[v]);
+ var tb=document.querySelector('.fd-title-btn');if(tb)tb.firstChild.nodeValue=TITLES[v];
+ document.querySelectorAll('.fd-menu [data-view]').forEach(function(b){if(b.getAttribute('data-view')===v)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ document.title=v==='suon'?'수산재해현황':TITLES[v]+' · 수산재해현황';
+ if(v==='suon'){[0,1].forEach(function(i){if(maps[i])setBasemap(i,bm);else basemapMode[i]=bm});
+  var dmg=document.getElementById('panel-2');document.body.style.overflow=dmg&&dmg.classList.contains('active')?'auto':'hidden';
+  setTimeout(function(){maps.forEach(function(m){if(m)m.invalidateSize()})},30)}
+ else{document.body.style.overflow='hidden';var o=V[v];if(o.map){setBM(o,bm);setTimeout(function(){o.map.invalidateSize()},30)}else(v==='redtide'?startRT:startHX)()}
+ if(!quiet&&mobile.matches&&!document.body.classList.contains('side-closed'))document.getElementById('side-btn').click()}
+window.fdSetView=setView;window.fdViews=V;
+var tm=document.querySelector('.fd-menu');
+if(tm)tm.addEventListener('click',function(e){var b=e.target.closest('[data-view]');if(b)setView(b.getAttribute('data-view'))});
+
+/* ════════ 적조 ════════ */
+function startRT(){load('redtide_data.js',function(){return!!window.RT_DATA},initRT,failMsg('rt-body'))}
+function initRT(){if(V.redtide.map)return;
+var $=function(i){return document.getElementById('rt-'+i)},esc=function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})};
+var each=function(q,f,r){[].forEach.call((r||document).querySelectorAll(q),f)};
+var D=RT_DATA.D,UP=RT_DATA.up;
+var md=function(d){var p=d.split('-');return+p[1]+'월 '+ +p[2]+'일'},ymd=function(d){return d.slice(0,4)+'년 '+md(d)},dot=function(d){var p=d.split('-');return+p[0]+'.'+ +p[1]+'.'+ +p[2]+'.'};
+var map=L.map('rt-map',{zoomControl:false,preferCanvas:true,maxBounds:[[31,121],[41,135]],minZoom:7,maxZoom:16}).setView([34.72,127.9],9);
+map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 적조정보시스템');
+map.createPane('farm').style.zIndex=350;map.createPane('cell').style.zIndex=370;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('cell').style.pointerEvents='none';
+mkBase(V.redtide,map);
+var PAD=Math.min(innerWidth,innerHeight)<700?1:.5,fr=L.canvas({pane:'farm',padding:PAD});
+var cities=mkCities(map,RT_DATA.labels);
+var farms=null;
+$('farm').onclick=function(){if(!farms)farms=mkFarms(map,'farm',fr);if(!farms)return;var on=!map.hasLayer(farms);if(on)farms.addTo(map);else map.removeLayer(farms);this.setAttribute('aria-pressed',on)};
+map.getPane('cell').style.opacity=.78;
+var CO='코클로디니움',TAB={all:'전체',co:CO,etc:'그 외'},link=function(b){return'https://www.nifs.go.kr/rtm/TRS/450/view.do?codNews='+b.id};
+var nf=function(v){return String(v).replace(/\B(?=(\d{3})+$)/g,',')},num=function(s){s=String(s);var p=s.split('.');return nf(p[0])+(p[1]?'.'+p[1]:'')};
+var dens=function(s){if(s[0]=='없음')return'미출현';var p=s[2].split('~');if(!s[2]||!p[0]&&!p[1])return'수치 없음';if(+p[1]===0&&+p[0]===0)return'미출현';return p[0]==p[1]?num(p[0]):num(p[0])+'~'+num(p[1])};
+/* 15초 칸: 원본 페이지와 같은 크기 */
+D.forEach(function(b){var o=[],c=b.c,i,k;for(i=0;i<c.length;i+=3)for(k=0;k<c[i+2];k++)o.push(c[i]*1e5+c[i+1]+k);b.k=o});
+var km=function(y){var a=(y+.5)/240*Math.PI/180;return .46250*.46383*Math.cos(a)};
+var area=function(ks){var s=0;ks.forEach(function(k){s+=km(Math.floor(k/1e5))});return s},ar=function(v){return v<10?v.toFixed(1):nf(Math.round(v))};
+var union=function(bs){var u={},o=[];bs.forEach(function(b){b.k.forEach(function(k){if(!u[k]){u[k]=1;o.push(k)}})});return o.sort(function(a,b){return a-b})};
+var shape=function(ks){var o=[],i=0;while(i<ks.length){var n=1;while(ks[i+n]==ks[i]+n)n++;var y=Math.floor(ks[i]/1e5)/240,x=ks[i]%1e5/240,w=n/240,h=1/240;o.push([[[y,x],[y+h,x],[y+h,x+w],[y,x+w]]]);i+=n}return o};
+var cr=L.canvas({pane:'cell',padding:PAD}),red=null;
+var paint=function(ks,pane,rd,c){return ks.length?L.polygon(shape(ks),{pane:pane,renderer:rd,interactive:false,smoothFactor:0,color:c,weight:1,opacity:1,fillColor:c,fillOpacity:1}).addTo(map):null};
+function tidy(){var used=[],z=map.getZoom();cities.forEach(function(c){var el=c.getElement();if(!el)return;var r=el.getBoundingClientRect(),no=z>=12||used.some(function(u){return r.left<u.right+4&&r.right>u.left-4&&r.top<u.bottom&&r.bottom>u.top});el.classList.toggle('off',no);if(!no)used.push(r)})}
+map.on('zoomend moveend',function(){requestAnimationFrame(tidy)});
+map.on('move',function(){if(map._animatingZoom)return;var a=map.containerPointToLayerPoint([-60,-60]),b=map.containerPointToLayerPoint(map.getSize().add([60,60]));
+ [fr,cr].forEach(function(r){if(r._map&&r._bounds&&r._zoom===map.getZoom()&&!r._bounds.contains(L.bounds(a,b)))r._update()})});
+var scope='all',kind='',list=[],at=0,lo=0,hi=0,whole=false,playing=false,raf=0,now=[];
+var sk=function(s){return s[1].replace(/ sp\.$/,' spp.')},isEtc=function(s){return s[0]!=CO&&s[0]!='없음'};
+var okB=function(b){return scope=='all'||b.s.some(function(s){return scope=='co'?s[0]==CO:isEtc(s)&&(!kind||sk(s)==kind)})};
+var hasA=function(x){return x.b.some(function(b){return b.k.length})};
+var yr=function(s){return s.date.slice(0,4)};
+function toArea(){var a=at;while(a>0&&(whole||yr(list[a])==yr(list[at]))&&!hasA(list[a]))a--;if(hasA(list[a])&&(whole||yr(list[a])==yr(list[at])))at=a}
+function pick(s,keep){scope=s;var d={};D.filter(okB).forEach(function(b){(d[b.d]=d[b.d]||[]).push(b)});
+ list=Object.keys(d).sort().map(function(k){return{date:k,b:d[k]}});at=list.length-1;if(keep)while(at>0&&list[at].date>keep)at--;else toArea();
+ each('#rt-tox button',function(b){b.setAttribute('aria-pressed',b.getAttribute('data-t')==s)});
+ var ys=[];list.forEach(function(x){if(ys.indexOf(yr(x))<0)ys.unshift(yr(x))});
+ $('year').hidden=false;$('year').innerHTML=(ys.length>1?'<option value="all">전체 '+ys[ys.length-1]+'~'+ys[0]+'</option>':'<option value="all">'+ys[0]+'년</option>')+(ys.length>1?ys:[]).map(function(y){return'<option value="'+y+'">'+y+'년</option>'}).join('');year()}
+function year(){var y=yr(list[at]);if(whole){lo=0;hi=list.length-1}else{lo=0;while(yr(list[lo])!=y)lo++;hi=list.length-1;while(yr(list[hi])!=y)hi--}
+ $('year').value=whole?'all':y;$('range').min=lo;$('range').max=hi;draw()}
+function card(b){var pair=b.n.length==b.s.length,h='';
+ if(pair)h=b.n.map(function(n,i){var s=b.s[i];return'<div class="it"><span><b>'+esc(n[0]=='-'?'전 해역':n[0])+'</b><small>'+esc(s[0])+(n[1]?', '+n[1]+'℃':'')+'</small></span><u>'+dens(s)+(/\d/.test(dens(s))?'<small>개체/mL</small>':'')+'</u></div>'}).join('');
+ else h=b.n.map(function(n){return'<div class="it"><span><b>'+esc(n[0])+'</b>'+(n[1]?'<small>'+n[1]+'℃</small>':'')+'</span></div>'}).join('')+b.s.map(function(s){return'<div class="it"><span>'+esc(s[0])+'</span><u>'+dens(s)+(/\d/.test(dens(s))?'<small>개체/mL</small>':'')+'</u></div>'}).join('');
+ return h+'<a class="lnk" target="_blank" rel="noopener" href="'+link(b)+'">수과원 속보 열기</a>'}
+function draw(){if(at<lo||at>hi)return year();
+ var S=list[at];if(!playing)$('range').value=at;$('range').disabled=$('play').disabled=hi-lo<1;$('prev').disabled=at<=0;$('next').disabled=at>=list.length-1;
+ $('day').textContent=ymd(S.date);if(!$('cal').hidden)calendar(S.date);
+ now=S.b;var ks=union(now);map.closePopup();if(red)map.removeLayer(red);red=paint(ks,'cell',cr,'#f04452');
+ if(red&&!playing&&!map.getBounds().intersects(red.getBounds()))fitTo(map,red.getBounds(),{padding:[60,60],maxZoom:10});
+ $('body').innerHTML='<div class="big"><small>이날 표시된 적조 면적</small><strong>'+(ks.length?'약 '+ar(area(ks))+' km²':'없음')+'</strong>'+(ks.length?'':'<small>이날 속보에는 면적이 입력되지 않았어요</small>')+'</div>'+S.b.map(function(b){return'<h2>속보 내용'+(S.b.length>1&&b.k.length?' <em class="ha">'+ar(area(b.k))+' km²</em>':'')+'</h2>'+card(b)}).join('');
+ requestAnimationFrame(tidy)}
+map.on('click',function(e){var k=Math.floor(e.latlng.lat*240+1e-6)*1e5+Math.floor(e.latlng.lng*240+1e-6);if(!now.some(function(b){return b.k.indexOf(k)>=0}))return;
+ var r=D.filter(function(b){return okB(b)&&b.k.indexOf(k)>=0});
+ L.popup({maxWidth:320}).setLatLng(e.latlng).setContent('<div class="pp"><b>적조 기록 '+r.length+'회</b><small>이 칸(약 0.4×0.5 km)이 포함된 모든 속보</small>'+r.slice().reverse().map(function(b){var o=[];b.s.forEach(function(s){if(o.indexOf(s[0])<0)o.push(s[0])});return'<div class="r"><span>'+dot(b.d)+'<small>'+esc(b.n.length?b.n[0][0]+(b.n.length>1?' 외 '+(b.n.length-1)+'곳':''):'')+'</small></span><span>'+esc(o.join(', '))+'</span></div>'}).join('')+'</div>').openOn(map)});
+function stop(){if(!playing)return;playing=false;cancelAnimationFrame(raf);$('play').classList.remove('on');$('play').setAttribute('aria-label','재생')}
+$('play').onclick=function(){if(playing){stop();draw();return}if(at>=hi)at=lo;playing=true;this.classList.add('on');this.setAttribute('aria-label','일시정지');draw();var p=at,t0=performance.now(),step=whole?200:450;
+ var go=function(t){if(!playing)return;p=Math.min(hi,p+Math.max(0,Math.min(t-t0,step))/step);t0=t;$('range').value=p;var k=Math.floor(p+1e-6);if(k!=at){at=k;if(at>=hi)stop();draw()}if(playing)raf=requestAnimationFrame(go)};raf=requestAnimationFrame(go)};
+$('prev').onclick=function(){stop();at--;draw()};$('next').onclick=function(){stop();at++;draw()};
+$('range').oninput=function(){var v=this.value;stop();var k=Math.round(+v);if(k!=at){at=k;draw();this.value=v}};$('range').onchange=function(){if(!playing){at=Math.round(+this.value);draw()}};
+$('range').onkeydown=function(e){var d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];if(!d)return;e.preventDefault();stop();at=Math.max(lo,Math.min(hi,at+d));draw()};
+$('tox').innerHTML=Object.keys(TAB).map(function(k){return'<button type="button" data-t="'+k+'">'+TAB[k]+'</button>'}).join('');
+var KD={};D.forEach(function(b){var u={};b.s.forEach(function(s){var k=sk(s);if(isEtc(s)&&!u[k]){u[k]=1;var o=KD[k]=KD[k]||{k:k,ko:s[0],n:0,a:0};o.n++;if(b.k.length)o.a++}})});
+var KL=Object.keys(KD).map(function(k){return KD[k]}).sort(function(a,b){return b.n-a.n||(a.k<b.k?-1:1)});
+var etcN=D.filter(function(b){return b.s.some(isEtc)}).length;
+var nm=function(o){return'<span>'+esc(o.ko)+(o.ko!=o.k?'<small><i>'+esc(o.k)+'</i></small>':'')+'</span>'};
+function kinds(open){var e=scope=='etc';$('sp').hidden=!e;$('spl').hidden=!e||!open;$('sp').setAttribute('aria-expanded',!!open);if(!e)return;
+ $('sp').innerHTML=kind?nm(KD[kind]):'<span>그 외 모든 종</span>';
+ $('spl').innerHTML='<button type="button" data-k="" aria-pressed="'+!kind+'"><span>그 외 모든 종</span><u>'+etcN+'건</u></button>'+KL.map(function(o){return'<button type="button" data-k="'+esc(o.k)+'" aria-pressed="'+(kind==o.k)+'">'+nm(o)+'<u>'+o.n+'건<small>'+(o.a?'면적 '+o.a+'건':'면적 없음')+'</small></u></button>'}).join('');$('spl').scrollTop=0}
+$('sp').onclick=function(){kinds($('spl').hidden)};
+$('spl').onclick=function(e){var t=e.target;while(t&&t!=this&&t.getAttribute('data-k')==null)t=t.parentNode;if(!t||t==this)return;stop();kind=t.getAttribute('data-k');whole=true;pick('etc');kinds(false);$('sp').focus()};
+each('#rt-tox button',function(b){b.onclick=function(){stop();var t=b.getAttribute('data-t');if(t=='etc'){if(scope=='etc')return kinds($('spl').hidden);kind='';whole=true;pick('etc');kinds(true)}else{var d=list[at].date;if(scope=='etc')whole=false;pick(t,scope=='etc'?null:d);kinds(false)}}});
+$('year').onchange=function(){stop();var y=this.value;whole=y=='all';at=list.length-1;while(!whole&&at>0&&yr(list[at])!=y)at--;toArea();year()};
+var cy=0,cm=0;
+function calendar(d){if(d){cy=+d.slice(0,4);cm=+d.slice(5,7)}var p2=function(n){return(n<10?'0':'')+n},f=list[0].date,l=list[list.length-1].date,ym=cy*12+cm,mn=+f.slice(0,4)*12+ +f.slice(5,7),mx=+l.slice(0,4)*12+ +l.slice(5,7),on={};
+ list.forEach(function(s,i){if(s.date.slice(0,7)==cy+'-'+p2(cm))on[+s.date.slice(8)]=i});
+ var first=new Date(cy,cm-1,1).getDay(),n=new Date(cy,cm,0).getDate(),t='<tr>',i;for(i=0;i<first;i++)t+='<td></td>';
+ for(i=1;i<=n;i++){t+='<td>'+(on[i]!=null?'<button type="button" class="'+(list[on[i]].b.some(function(x){return x.k.length})?'ar':'')+'" data-at="'+on[i]+'" aria-pressed="'+(on[i]==at)+'" aria-label="'+cm+'월 '+i+'일">'+i+'</button>':i)+'</td>';if((first+i)%7==0&&i<n)t+='</tr><tr>'}
+ $('cal').innerHTML='<div class="mv"><button type="button" data-mv="-1" aria-label="이전 달"'+(ym<=mn?' disabled':'')+'>‹</button><span>'+cy+'년 '+cm+'월</span><button type="button" data-mv="1" aria-label="다음 달"'+(ym>=mx?' disabled':'')+'>›</button></div><table><tr>'+'일월화수목금토'.split('').map(function(x){return'<th>'+x+'</th>'}).join('')+'</tr>'+t+'</tr></table><p>'+(Object.keys(on).length?'붉은 숫자는 면적이 있는 날이에요':'이 달에는 속보가 없어요')+'</p>';
+ each('[data-mv]',function(b){b.onclick=function(){cm+= +b.getAttribute('data-mv');if(cm<1){cm=12;cy--}if(cm>12){cm=1;cy++}calendar()}},$('cal'));
+ each('[data-at]',function(b){b.onclick=function(){stop();at=+b.getAttribute('data-at');closeCal();draw();$('day').focus()}},$('cal'))}
+function closeCal(){$('cal').hidden=true;$('day').setAttribute('aria-expanded',false)}
+$('day').onclick=function(){if(!$('cal').hidden)return closeCal();stop();$('cal').hidden=false;this.setAttribute('aria-expanded',true);calendar(list[at].date)};
+document.addEventListener('keydown',function(e){if(V.cur!=='redtide'||e.key!='Escape')return;if(!$('spl').hidden)kinds(false);else if(!$('cal').hidden)closeCal()});
+$('up').textContent='자료 기준 '+UP+' · 국립수산과학원 적조정보시스템';pick('all');fitTo(map,[[34.2,126.9],[35.2,129.2]]);requestAnimationFrame(tidy);
+}
+
+/* ════════ 산소부족 물덩어리 ════════ */
+function startHX(){load('hypoxia_data.js',function(){return!!window.HX_DATA},function(){initHX();
+ load('hypoxia_png_1.js',function(){return!!(window.HX_PNG&&window.HX_PNG.__1)},function(){},function(){});
+ load('hypoxia_png_2.js',function(){return!!(window.HX_PNG&&window.HX_PNG.__2)},function(){},function(){})},failMsg('hx-body'))}
+function initHX(){if(V.hypoxia.map)return;
+var $=function(i){return document.getElementById('hx-'+i)},esc=function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})};
+var each=function(q,f,r){[].forEach.call((r||document).querySelectorAll(q),function(e,i){f(e,i)})};
+var D=HX_DATA.D,PNG=function(){return window.HX_PNG||{}};
+var BAY=['진해만','자란만','고성만','북신만','한산만','가막만','진주만','천수만'],TY=['자란만','고성만','북신만'];
+var SC={all:['전체',BAY],jin:['진해만',['진해만']],ty:['통영',TY],han:['한산만',['한산만']],ga:['가막만',['가막만']],jj:['진주만',['진주만']],cs:['천수만',['천수만']],bu:['부이',[]]};
+var VIEW={all:[[34.62,127.58],[35.22,128.75]],jin:[[34.88,128.40],[35.14,128.76]],ty:[[34.80,128.16],[34.98,128.44]],han:[[34.74,128.48],[34.87,128.62]],ga:[[34.64,127.60],[34.77,127.76]],jj:[[34.79,127.86],[35.05,128.07]],cs:[[36.34,126.30],[36.63,126.56]],bu:[[34.66,127.60],[35.22,128.75]]};
+var RED='#ff5f57',GRY='#7f8b96',KEEP=21;
+var col=function(v,occ){return occ||v!=null&&v<=3?RED:GRY};
+var N2=function(v){return(+v).toFixed(2)};
+var rng=function(b){return b.lo==null?'':b.hi!=null&&b.hi!=b.lo?N2(b.lo)+'~'+N2(b.hi):N2(b.lo)+(b.le?' 이하':'')};
+var md=function(d){var p=d.split('-');return+p[1]+'월 '+ +p[2]+'일'},ymd=function(d){return d.slice(0,4)+'년 '+md(d)},dot=function(d){var p=d.split('-');return+p[0]+'.'+ +p[1]+'.'+ +p[2]+'.'},days=function(a,b){return Math.round((new Date(a)-new Date(b))/864e5)};
+var link=function(b){return'https://www.nifs.go.kr/board/actionBoard0056PopupPrevew.do?BBS_ID='+b.id};
+var map=L.map('hx-map',{zoomControl:false,preferCanvas:true,maxBounds:[[31,121],[41,135]],minZoom:7,maxZoom:16}).setView([34.93,128.2],10);
+map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 산소부족 물덩어리 속보');
+map.createPane('dof').style.zIndex=300;map.createPane('farm').style.zIndex=350;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('dof').style.pointerEvents='none';
+map.createPane('mask').style.zIndex=320;map.getPane('mask').style.pointerEvents='none';
+/* 분포도 가장자리 정리: 그림을 오려낸 해안선(원래 지도와 같은 선)으로 육지를 덮음 (흑색지도에서만) */
+var mr=L.canvas({pane:'mask',padding:.5}),mask=L.layerGroup((HX_DATA.land||[]).map(function(r){return L.polygon(r.map(function(p){return[p[1],p[0]]}),{pane:'mask',renderer:mr,stroke:true,color:'#474749',weight:.6,fillColor:'#474749',fillOpacity:1,interactive:false})}));
+V.hypoxia.onBM=function(m){if(m==='night'){if(!map.hasLayer(mask))mask.addTo(map)}else if(map.hasLayer(mask))map.removeLayer(mask)};
+mkBase(V.hypoxia,map);
+var cities=mkCities(map,HX_DATA.labels);
+var fr=L.canvas({pane:'farm',padding:.3}),farms=null,field=true;
+$('farm').onclick=function(){if(!farms)farms=mkFarms(map,'farm',fr);if(!farms)return;var on=!map.hasLayer(farms);if(on)farms.addTo(map);else map.removeLayer(farms);this.setAttribute('aria-pressed',on)};
+var names=false,imgs={};
+$('fld').onclick=function(){field=!field;this.setAttribute('aria-pressed',field);draw()};
+$('name').onclick=function(){names=!names;this.setAttribute('aria-pressed',names);tidy()};
+/* 정점 */
+var dots=L.svg({padding:.3}),layer=L.layerGroup().addTo(map),mk={},pops={};
+var ST=[];Object.keys(D.st).forEach(function(g){Object.keys(D.st[g]).forEach(function(s){var p=D.st[g][s],bay=g=='통영'?TY.filter(function(b){return D.tyst[b].indexOf(s)>=0})[0]:g;ST.push({k:g+'|'+s,g:g,s:s,bay:bay,a:p[0],b:p[1]})})});
+var stn=function(p){return p.g=='부이'?p.s:p.bay+' '+(/^\d/.test(p.s)?'St.'+p.s:p.s)};
+ST.forEach(function(p){var m=mk[p.k]=L.circleMarker([p.a,p.b],{renderer:dots,radius:5,stroke:false,fillColor:GRY,fillOpacity:1}).bindTooltip(p.s,{permanent:true,direction:'right',offset:[7,0],className:'lb'}).bindPopup(function(){return pops[p.k]||''});
+ var hv=function(on){return function(){var e=m.getTooltip().getElement();if(e)e.classList.toggle('hv',on)}};m.on('mouseover',hv(true)).on('mouseout',hv(false))});
+var labs=[];
+function tidy(){var used=[],z=map.getZoom(),put=function(el,ok){if(!el)return;var r=el.getBoundingClientRect(),no=!ok||used.some(function(u){return r.left<u.right+4&&r.right>u.left-4&&r.top<u.bottom&&r.bottom>u.top});el.classList.toggle('off',no);if(!no)used.push(r)};
+ labs.forEach(function(m){put(m.getTooltip().getElement(),names||scope=='bu')});cities.forEach(function(c){put(c.getElement(),z<12)})}
+map.on('zoomend moveend',function(){requestAnimationFrame(tidy)});
+var scope='all',list=[],at=0,lo=0,hi=0,whole=false,playing=false,raf=0;
+var has=function(b,bay){return b.bays.some(function(x){return x.b==bay})},cover=function(b,bay){return has(b,bay)||b.g=='통영'&&TY.indexOf(bay)>=0};
+var inScope=function(b){return scope=='all'?b.g!='부이':scope=='bu'?b.g=='부이':SC[scope][1].some(function(x){return cover(b,x)})};
+var yr=function(s){return s.date.slice(0,4)};
+function pick(s,keep,noMove){scope=s;var d={};D.bul.filter(inScope).forEach(function(b){(d[b.d]=d[b.d]||[]).push(b)});
+ list=Object.keys(d).sort().map(function(k){return{date:k,b:d[k]}});at=list.length-1;
+ if(keep)while(at>0&&list[at].date>keep)at--;
+ each('#hx-tox button',function(b){b.setAttribute('aria-pressed',b.getAttribute('data-t')==s)});
+ var ys=[];list.forEach(function(x){if(ys.indexOf(yr(x))<0)ys.unshift(yr(x))});
+ $('year').hidden=ys.length<2;$('year').innerHTML=ys.map(function(y){return'<option value="'+y+'">'+y+'년</option>'}).join('')+(ys.length>1?'<option value="all">전체</option>':'');
+ if(ys.length<2)whole=false;
+ layer.clearLayers();ST.forEach(function(p){if(scope=='bu'?p.g=='부이':p.g!='부이'&&SC[scope][1].indexOf(p.bay)>=0)mk[p.k].addTo(layer)});
+ map.closePopup();if(!noMove)fitTo(map,VIEW[s]);year()}
+function year(){var y=yr(list[at]);lo=0;while(yr(list[lo])!=y)lo++;hi=list.length-1;while(yr(list[hi])!=y)hi--;if(whole){lo=0;hi=list.length-1}
+ $('year').value=whole?'all':y;$('range').min=lo;$('range').max=hi;draw()}
+var latest=function(bay,date){for(var i=D.bul.length-1;i>=0;i--){var b=D.bul[i];if(b.d<=date&&b.g!='부이'&&cover(b,bay))return b}return null};
+var info=function(b,bay){return b.bays.filter(function(x){return x.b==bay})[0]};
+var clean=function(s){return s.replace(/^\n+/,'')};
+function srcBox(b,open){return'<details class="so"'+(open?' open':'')+'><summary><span>'+b.y+'년 제'+b.ho+'호<em>'+esc(b.lab)+'</em></span></summary><p class="src">'+esc(clean(b.src))+'</p><a class="lnk" target="_blank" rel="noopener" href="'+link(b)+'">수과원 누리집에서 원문 보기</a></details>'}
+function draw(){if(at<lo||at>hi)return year();
+ var S=list[at],date=S.date;if(!playing)$('range').value=at;$('range').disabled=$('play').disabled=hi-lo<1;$('prev').disabled=at<=0;$('next').disabled=at>=list.length-1;
+ $('day').textContent=ymd(date);if(!$('cal').hidden)calendar(date);
+ var bays=SC[scope][1],act=[],old=[],use={};
+ bays.forEach(function(b){var x=latest(b,date);if(!x)return;var r={b:b,x:x,i:info(x,b),age:days(date,x.d)};if(r.age<KEEP){use[x.n]=x;if(r.i)act.push(r)}else old.push(r)});
+ /* 분포도 (그림 자료가 다 받아지면 다시 그림) */
+ var want={},png=PNG();if(field)Object.keys(use).forEach(function(n){(D.ov[n]||[]).forEach(function(o){if(png[o[0]])want[o[0]]={o:o,d:use[n].d}})});
+ Object.keys(imgs).forEach(function(k){if(!want[k]){map.removeLayer(imgs[k]);delete imgs[k]}});
+ Object.keys(want).forEach(function(k){var w=want[k],q=w.o[1];if(!imgs[k])imgs[k]=L.imageOverlay(png[k],[[q[1],q[0]],[q[3],q[2]]],{pane:'dof',interactive:false}).addTo(map);imgs[k].setOpacity(w.d==date?.9:.5);imgs[k].setZIndex(+w.d.replace(/-/g,''))});
+ /* 정점 */
+ labs=[];ST.forEach(function(p){var m=mk[p.k];if(!layer.hasLayer(m))return;var h='';
+  if(p.g=='부이'){pops[p.k]='<div class="pp"><b>'+esc(p.s)+'</b><small>실시간 산소부족물덩어리 관측시스템 (2024년 18개소)</small></div>';labs.push(m);return}
+  var x=latest(p.bay,date),i=x&&info(x,p.bay),fresh=x&&days(date,x.d)<KEEP,hit=fresh&&i&&i.st.indexOf(p.s)>=0,one=hit&&i.st.length==1&&i.hi==null;
+  m.setStyle({fillColor:hit&&i.occ?RED:GRY,fillOpacity:fresh?1:.3,stroke:!!(hit&&i.occ),color:'#fff',weight:1.2,opacity:.95});if(hit){m.bringToFront();labs.unshift(m)}else labs.push(m);
+  if(fresh&&x){h='<div class="r"><span>'+md(x.d)+' 속보<small>제'+x.ho+'호 '+esc(x.lab)+'</small></span><span>'+(hit?(one?'<span style="color:'+col(i.lo,i.occ)+'">'+rng(i)+' mg/L</span><small>'+(i.occ?'산소부족':'3 mg/L 초과')+'</small>':'<span style="color:'+RED+'">산소부족 발생</span><small>이날 '+p.bay+' '+rng(i)+' mg/L</small>'):'<small>본문에 이 정점 수치 없음</small>')+'</span></div>'}
+  else h='<div class="r"><span>최근 '+KEEP+'일 속보 없음</span></div>';
+  var c=D.bul.filter(function(b){var q=info(b,p.bay);return q&&q.occ&&q.st.indexOf(p.s)>=0}).length;
+  pops[p.k]='<div class="pp"><b>'+esc(stn(p))+'</b>'+h+'<div class="r"><span>산소부족 발생 횟수<small>2024~2026년 속보 기준</small></span><span>'+c+'회</span></div><button type="button" class="more" data-more="'+p.bay+'">'+p.bay+' 추이</button></div>';if(m.isPopupOpen())m.setPopupContent(pops[p.k])});
+ /* 옆 목록 */
+ var row=function(r){var i=r.i;return'<button type="button" class="it" data-bay="'+r.b+'"><i style="background:'+col(i&&i.lo,i&&i.occ)+'"></i><span><b>'+r.b+'</b><small>'+dot(r.x.d).replace(/^\d+\./,'')+' 제'+r.x.ho+'호'+(i&&i.st.length?', '+(i.st.length>1?'정점 '+i.st.length+'곳':(/^\d/.test(i.st[0])?'St.':'')+i.st[0]):'')+'</small></span><u>'+(i&&i.lo!=null?rng(i):'')+'<small>'+(i&&i.lo!=null?'mg/L':'발생 없음')+'</small></u></button>'};
+ var on=act.filter(function(r){return r.i.occ}).sort(function(a,b){return a.i.lo-b.i.lo}),off=act.filter(function(r){return!r.i.occ}),h='';
+ if(scope!='bu'){h+='<h2>산소부족 물덩어리 발생 지점</h2>'+(on.length?on.map(row).join(''):'<p class="v-empty">발생한 지점이 없어요</p>');
+  if(off.length)h+='<details><summary><span>3 mg/L 초과<em>'+off.length+'</em></span></summary>'+off.map(row).join('')+'</details>';
+  if(old.length)h+='<details><summary><span>최근 3주 속보 없음<em>'+old.length+'</em></span></summary>'+old.map(function(r){return'<button type="button" class="it" data-bay="'+r.b+'"><i style="background:#525252"></i><span><b>'+r.b+'</b><small>마지막 속보 '+dot(r.x.d)+'</small></span></button>'}).join('')+'</details>'}
+ h+='<h2>이날 나온 속보</h2>'+S.b.map(function(b){return srcBox(b,S.b.length<2)}).join('');
+ $('body').innerHTML=h;
+ requestAnimationFrame(tidy)}
+/* 옆 목록의 해역을 누르면 지도를 그 해역으로 옮김 */
+function goBay(bay){var pts=ST.filter(function(p){return p.g!='부이'&&p.bay==bay}).map(function(p){return[p.a,p.b]});if(!pts.length)return;
+ var b=L.latLngBounds(pts).pad(.25);if(mobile.matches&&!document.body.classList.contains('side-closed'))document.getElementById('side-btn').click();
+ setTimeout(function(){fitTo(map,b,{padding:[40,40],maxZoom:13})},mobile.matches?260:0)}
+$('body').addEventListener('click',function(e){var t=e.target.closest('[data-bay]');if(t){stop();goBay(t.getAttribute('data-bay'))}});
+window.HX_PNG_READY=function(){if(V.hypoxia.map&&list.length)draw()};
+function stop(){playing=false;cancelAnimationFrame(raf);$('play').classList.remove('on');$('play').setAttribute('aria-label','재생')}
+$('play').onclick=function(){if(playing){stop();draw();return}if(at>=hi)at=lo;playing=true;this.classList.add('on');this.setAttribute('aria-label','일시정지');draw();var p=at,t0=performance.now(),step=whole?450:800;
+ var go=function(t){if(!playing)return;p=Math.min(hi,p+Math.max(0,Math.min(t-t0,step))/step);t0=t;$('range').value=p;var k=Math.floor(p+1e-6);if(k!=at){at=k;if(at>=hi)stop();draw()}if(playing)raf=requestAnimationFrame(go)};raf=requestAnimationFrame(go)};
+$('prev').onclick=function(){stop();at--;draw()};$('next').onclick=function(){stop();at++;draw()};
+$('range').oninput=function(){var v=this.value;stop();var k=Math.round(+v);if(k!=at){at=k;draw();this.value=v}};$('range').onchange=function(){if(!playing){at=Math.round(+this.value);draw()}};
+$('range').onkeydown=function(e){var d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];if(!d)return;e.preventDefault();stop();at=Math.max(0,Math.min(list.length-1,at+d));draw()};
+$('tox').innerHTML=Object.keys(SC).map(function(k){return'<button type="button" data-t="'+k+'">'+SC[k][0]+'</button>'}).join('');
+each('#hx-tox button',function(b){b.onclick=function(){stop();pick(b.getAttribute('data-t'),list[at]&&list[at].date)}});
+$('year').onchange=function(){stop();var y=this.value;whole=y=='all';at=list.length-1;while(!whole&&at>0&&yr(list[at])!=y)at--;year()};
+/* 달력 */
+var cy=0,cm=0;
+function calendar(d){if(d){cy=+d.slice(0,4);cm=+d.slice(5,7)}var p2=function(n){return(n<10?'0':'')+n},f=list[0].date,l=list[list.length-1].date,ym=cy*12+cm,mn=+f.slice(0,4)*12+ +f.slice(5,7),mx=+l.slice(0,4)*12+ +l.slice(5,7),on={};
+ list.forEach(function(s,i){if(s.date.slice(0,7)==cy+'-'+p2(cm))on[+s.date.slice(8)]=i});
+ var first=new Date(cy,cm-1,1).getDay(),n=new Date(cy,cm,0).getDate(),t='<tr>',i;for(i=0;i<first;i++)t+='<td></td>';
+ for(i=1;i<=n;i++){t+='<td>'+(on[i]!=null?'<button type="button" data-at="'+on[i]+'" aria-pressed="'+(on[i]==at)+'" aria-label="'+cm+'월 '+i+'일">'+i+'</button>':i)+'</td>';if((first+i)%7==0&&i<n)t+='</tr><tr>'}
+ $('cal').innerHTML='<div class="mv"><button type="button" data-mv="-1" aria-label="이전 달"'+(ym<=mn?' disabled':'')+'>‹</button><span>'+cy+'년 '+cm+'월</span><button type="button" data-mv="1" aria-label="다음 달"'+(ym>=mx?' disabled':'')+'>›</button></div><table><tr>'+'일월화수목금토'.split('').map(function(x){return'<th>'+x+'</th>'}).join('')+'</tr>'+t+'</tr></table><p>'+(Object.keys(on).length?'속보가 나온 날만 고를 수 있어요':'이 달에는 속보가 없어요')+'</p>';
+ each('[data-mv]',function(b){b.onclick=function(){cm+= +b.getAttribute('data-mv');if(cm<1){cm=12;cy--}if(cm>12){cm=1;cy++}calendar()}},$('cal'));
+ each('[data-at]',function(b){b.onclick=function(){stop();at=+b.getAttribute('data-at');closeCal();draw();$('day').focus()}},$('cal'))}
+function closeCal(){$('cal').hidden=true;$('day').setAttribute('aria-expanded',false)}
+$('day').onclick=function(){if(!$('cal').hidden)return closeCal();stop();$('cal').hidden=false;this.setAttribute('aria-expanded',true);calendar(list[at].date)};
+/* 해역별 추이 */
+var YC={2024:'#8b9bab',2025:'#5aa9ff',2026:'#ffffff'},back=null;
+function detail(bay){var rs=[];D.bul.forEach(function(b){var i=info(b,bay);if(i&&i.lo!=null)rs.push({b:b,i:i})});if(!rs.length)return;
+ var W=544,H=230,x0=34,x1=536,y0=14,y1=200;var top=Math.max(4,Math.ceil(Math.max.apply(0,rs.map(function(r){return r.i.lo}))));
+ var doy=function(d){return(new Date(2001,+d.slice(5,7)-1,+d.slice(8))-new Date(2001,4,15))/864e5},X=function(d){return x0+doy(d)/184*(x1-x0)},Yv=function(v){return y1-v/top*(y1-y0)};
+ var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+bay+' 최저 용존산소 추이">';for(var v=0;v<=top;v++)s+='<line x1="'+x0+'" x2="'+x1+'" y1="'+Yv(v)+'" y2="'+Yv(v)+'" stroke="'+(v==3?'#ff8a84':'#3a3a3a')+'"'+(v==3?' stroke-dasharray="5 4"':'')+'/><text x="'+(x0-8)+'" y="'+(Yv(v)+4)+'" fill="'+(v==3?'#ff8a84':'#9e9e9e')+'" font-size="12" text-anchor="end">'+v+'</text>';
+ [6,7,8,9,10,11].forEach(function(m){var x=X('2001-'+(m<10?'0':'')+m+'-01');s+='<text x="'+x+'" y="'+(H-8)+'" fill="#9e9e9e" font-size="12" text-anchor="middle">'+m+'월</text><line x1="'+x+'" x2="'+x+'" y1="'+y1+'" y2="'+(y1+5)+'" stroke="#525252"/>'});
+ var ys=[2024,2025,2026];ys.forEach(function(y){var q=rs.filter(function(r){return r.b.y==y});if(!q.length)return;s+='<polyline fill="none" stroke="'+YC[y]+'" stroke-width="2" stroke-linejoin="round" points="'+q.map(function(r){return X(r.b.d).toFixed(1)+','+Yv(r.i.lo).toFixed(1)}).join(' ')+'"/>'+q.map(function(r){return'<circle cx="'+X(r.b.d).toFixed(1)+'" cy="'+Yv(r.i.lo).toFixed(1)+'" r="4" fill="'+YC[y]+'" stroke="#262626" stroke-width="1.5"/>'}).join('')});s+='</svg>';
+ var sum=ys.map(function(y){var q=rs.filter(function(r){return r.b.y==y&&r.i.occ});if(!q.length)return'';var m=q.reduce(function(a,b){return b.i.lo<a.i.lo?b:a});return'<tr><td><i class="yc" style="background:'+YC[y]+'"></i>'+y+'년</td><td>'+md(q[0].b.d)+' ~ '+md(q[q.length-1].b.d)+'<small>발생 속보 '+q.length+'회</small></td><td>'+N2(m.i.lo)+' mg/L<small>최저, '+md(m.b.d)+'</small></td></tr>'}).join('');
+ var h='<div class="top"><h2>'+bay+'</h2><button type="button" class="x" aria-label="닫기">×</button></div><p class="sum">속보에 실린 저층 최저 용존산소(mg/L). 붉은 점선 3 이하가 산소부족이에요.</p><div class="ch"><div class="tip" hidden></div>'+s+'</div><table>'+sum+'</table><p class="note">속보는 주로 발생했을 때 나와서, 속보가 없는 기간이 곧 정상이라는 뜻은 아니에요.</p><h3>속보 '+rs.length+'건</h3><table>'+rs.slice().reverse().map(function(r){return'<tr class="go" tabindex="0" data-go="'+rs.indexOf(r)+'"><td>'+dot(r.b.d)+'<small>제'+r.b.ho+'호 '+esc(r.b.lab)+'</small></td><td>'+(r.i.st.length?r.i.st.map(function(q){return(/^\d/.test(q)?'St.':'')+q}).join(', '):'')+'</td><td style="color:'+col(r.i.lo,r.i.occ)+'">'+rng(r.i)+'</td></tr>'}).join('')+'</table>';
+ var box=$('hist').firstChild;box.innerHTML=h;box.scrollTop=0;$('hist').hidden=false;box.focus();box.querySelector('.x').onclick=closeHist;
+ var tip=box.querySelector('.tip'),sv=box.querySelector('svg'),mv=function(e){var c=e.touches?e.touches[0]:e,q=sv.getBoundingClientRect(),k=W/q.width,mx=(c.clientX-q.left)*k,my=(c.clientY-q.top)*k,z=null,m=900;rs.forEach(function(r){var dx=X(r.b.d)-mx,dy=Yv(r.i.lo)-my,d=dx*dx+dy*dy;if(d<m){m=d;z=r}});if(!z){tip.hidden=true;return}tip.innerHTML='<b>'+ymd(z.b.d)+'</b><div>'+rng(z.i)+' mg/L</div><small>제'+z.b.ho+'호 '+esc(z.b.lab)+'</small>';tip.hidden=false;var px=X(z.b.d)/k;tip.style.left=Math.max(0,Math.min(q.width-tip.offsetWidth,px+(px>q.width/2?-tip.offsetWidth-12:12)))+'px'};
+ sv.addEventListener('mousemove',mv);sv.addEventListener('touchstart',mv);sv.addEventListener('mouseleave',function(){tip.hidden=true});
+ each('[data-go]',function(t){t.onclick=function(){var r=rs[+t.getAttribute('data-go')];closeHist();stop();var s=Object.keys(SC).filter(function(k){return k!='all'&&SC[k][1].indexOf(bay)>=0})[0];whole=false;pick(s,r.b.d)};t.onkeydown=function(e){if(e.key=='Enter'||e.key==' '){e.preventDefault();t.onclick()}}},box)}
+function closeHist(){$('hist').hidden=true;if(back&&document.body.contains(back))back.focus()}
+$('hist').onclick=function(e){if(e.target==$('hist'))closeHist()};
+document.addEventListener('keydown',function(e){if(V.cur!=='hypoxia'||e.key!='Escape')return;if(!$('hist').hidden)closeHist();else if(!$('cal').hidden)closeCal()});
+document.addEventListener('click',function(e){if(V.cur!=='hypoxia')return;var t=e.target;while(t&&t!=document&&!(t.getAttribute&&t.getAttribute('data-more')))t=t.parentNode;if(!t||t==document)return;stop();back=t;detail(t.getAttribute('data-more'))},true);
+pick('all');
+}
+
+/* 주소 끝에 #redtide / #hypoxia 를 붙여 열면 그 화면으로 시작 (주소창에는 남기지 않음) */
+var h0=(location.hash||'').slice(1);if(h0==='redtide'||h0==='hypoxia'){setView(h0,true);try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+})();
+</script>"""
+
 DETAIL_POPUP_HTML = r"""<style>
 .popup-head{display:flex;align-items:center;gap:10px;margin:0 18px 6px 0}
 .popup-head .popup-name{margin:0}
@@ -1452,7 +1914,7 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>국립수산과학원 수온 및 피해현황 대시보드 ({TODAY})</title>
+<title>수산재해현황</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="aquaculture_farms.js"></script>
@@ -1962,20 +2424,37 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
 .lr-name{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}}
 .lr-t{{font-weight:700;flex-shrink:0;}}
 #side-legend .stat-bar{{white-space:normal;}}
+/* ── 수산재해현황: 타이틀 전환 버튼 + 위젯 다운로드 ── */
+.fd-title{{position:relative;order:-2;}}
+.fd-title-btn{{display:flex;align-items:center;gap:4px;width:100%;padding:6px 10px!important;margin:0;border:0;border-radius:10px;background:transparent;color:#fff;cursor:pointer;text-align:left;}}
+.fd-title-btn:hover,.fd-title-btn[aria-expanded="true"]{{background:#262626;}}
+.fd-title-btn svg{{width:18px;height:18px;flex:none;fill:none;stroke:#9e9e9e;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s;}}
+.fd-title-btn[aria-expanded="true"] svg{{transform:rotate(180deg);}}
+.fd-menu{{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:4px;box-shadow:0 8px 24px #0008;}}
+.fd-menu[hidden]{{display:none;}}
+.fd-menu button{{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:#d4d4d4;font-size:13.5px;text-align:left;cursor:pointer;}}
+.fd-menu button:hover{{background:#303030;color:#fff;}}
+.fd-menu button[aria-current="page"]{{background:#f1f1f1;color:#1b1b1b;font-weight:700;}}
+.dl-btn{{display:flex!important;justify-content:space-between;align-items:center;margin-top:6px;padding:11px 12px;border:1px solid #ffffff1a;border-radius:10px;color:#d4d4d4;font-size:13.5px;text-decoration:none;}}
+.dl-btn:hover{{background:#262626;color:#fff;}}
+.dl-btn span:first-child{{display:flex;align-items:center;gap:6px;}}
+.dl-btn svg{{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}}
+.dl-btn .tab-sub{{font-size:11px;color:#9e9e9e;}}
 </style>
 </head>
-<body class="mode-low">
+<body class="mode-{DEFAULT_MODE}">
 <header>
   <div class="tab-bar-inline">
     <button class="tab-btn active" onclick="switchTab(0)">금일수온 <span class="tab-sub">00~13시 평균</span></button>
     <button class="tab-btn" onclick="switchTab(1)">최근관측온도 <span class="tab-sub">{latest_obs_time} 기준</span></button>
     <button class="tab-btn" onclick="switchTab(2)">피해현황</button>
+    <a class="dl-btn side-only" href="download/suon.apk" download="suon.apk" title="모바일용·전자칠판용 위젯이 함께 들어 있어요"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>위젯 다운로드</span><span class="tab-sub">안드로이드 전용</span></a>
   </div>
   <div class="hdr-right">
     <div class="meta" id="hdr-meta">{TODAY} · {generated_at[:5]} &nbsp;|&nbsp; 수신 <b>{recv_cnt}</b>/{total_cnt}</div>
     <div class="temp-mode-toggle" role="group" aria-label="수온 구분">
-      <button type="button" class="temp-mode-btn active" data-mode="low" onclick="setTempMode('low')">저수온</button>
-      <button type="button" class="temp-mode-btn" data-mode="high" onclick="setTempMode('high')">고수온</button>
+      <button type="button" class="temp-mode-btn{' active' if DEFAULT_MODE == 'low' else ''}" data-mode="low" onclick="setTempMode('low')">저수온</button>
+      <button type="button" class="temp-mode-btn{' active' if DEFAULT_MODE == 'high' else ''}" data-mode="high" onclick="setTempMode('high')">고수온</button>
     </div>
   </div>
 </header>
@@ -2943,8 +3422,8 @@ function setBasemap(idx, mode) {{
   updateBasemapButtons(idx);
 }}
 
-// ── 저수온/고수온 모드 (기본: 저수온) ──
-let tempMode = 'low';
+// ── 저수온/고수온 모드 (기본: 5~10월 고수온, 11~4월 저수온) ──
+let tempMode = '{DEFAULT_MODE}';
 const tempGroups = [null, null];   // [{{high, low}}, {{high, low}}] 탭별 마커 레이어
 
 function toggleSb(head) {{
@@ -3223,7 +3702,16 @@ if (host.querySelector('button')) old.style.display = 'none';
 (function(){{
  const header=document.querySelector('header'), right=header.querySelector('.hdr-right');
  const el=(c,t,id)=>{{const d=document.createElement('div');d.className='side-only '+c;d.textContent=t;if(id)d.id=id;return d;}};
- header.prepend(el('side-title','수온·피해현황'), el('side-label','메뉴'));
+ const tw=document.createElement('div');tw.className='side-only fd-title';
+ tw.innerHTML='<button type="button" class="side-title fd-title-btn" aria-haspopup="true" aria-expanded="false">고·저수온 현황<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>'
+  +'<div class="fd-menu" hidden><button type="button" data-view="suon" aria-current="page">고·저수온 현황</button><button type="button" data-view="redtide">적조 현황</button><button type="button" data-view="hypoxia">산소부족 물덩어리 현황</button></div>';
+ header.prepend(tw, el('side-label','메뉴'));
+ const tb=tw.querySelector('button'), tm=tw.querySelector('.fd-menu');
+ const tset=o=>{{tm.hidden=!o;tb.setAttribute('aria-expanded',String(o));}};
+ tb.addEventListener('click',e=>{{e.stopPropagation();tset(tm.hidden);}});
+ document.addEventListener('click',e=>{{if(!tw.contains(e.target))tset(false);}});
+ document.addEventListener('keydown',e=>{{if(e.key==='Escape')tset(false);}});
+ tm.addEventListener('click',e=>{{if(e.target.closest('[data-view]'))tset(false);}});
  const label=el('side-label','수온 범례'), box=el('','','side-legend');
  header.insertBefore(label,right); header.insertBefore(box,right);
  const wide=matchMedia('(min-width:701px)');
@@ -3237,6 +3725,7 @@ if (host.querySelector('button')) old.style.display = 'none';
  setTimeout(()=>dispatchEvent(new Event('resize')),100);
 }})();
 </script>
+{VIEWS_HTML}
 {DETAIL_POPUP_HTML}<button id="side-btn" type="button" aria-label="메뉴 접기/펼치기" title="메뉴 접기/펼치기"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
 <div id="side-dim"></div>
 <script>
