@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""해파리 정보 수집 (국립수산과학원 OpenAPI)
+"""해파리 정보 수집 (국립수산과학원 OpenAPI + 주간보고 PDF)
 
-- 인증키는 저장소 Secrets 의 NIFS_API_KEY 에서 읽음 (파일에 적지 않음)
-- 결과: jelly_data.js  (window.JL_DATA = {...})
-        jelly_raw.json (구조 확인용 — 최근 보고 1건 원본, 인증키 없음)
+- 인증키: 저장소 Secrets 의 NIFS_API_KEY (파일에 적지 않음)
+- 해파리 속보(특보 발표·해제): OpenAPI 본문에서 해역·단계를 읽음
+- 주간보고: OpenAPI 에 첨부된 PDF 를 받아 표를 읽음 (한 번 읽은 회차는 jelly_cache.json 에 보관)
+- 결과: jelly_data.js (window.JL_DATA), jelly_map.jpg (최근 주간보고의 분포도 쪽, 원본 그대로)
 """
-import json, os, re, sys, time
+import io, json, os, re, sys, time
 from datetime import datetime, timedelta
 
 import requests
@@ -13,18 +14,18 @@ import requests
 KEY = os.environ.get("NIFS_API_KEY", "").strip()
 BASE = "https://www.nifs.go.kr/OpenAPI_json"
 UA = {"User-Agent": "Mozilla/5.0 (compatible; suon-dashboard)"}
-REGIONS = {"01": "인천", "02": "경기", "03": "충남", "04": "전북", "05": "전남(서해)", "06": "전남(남해)",
-           "07": "경남", "08": "부산", "09": "울산", "10": "경북", "11": "강원", "12": "제주"}
-TOX = {"1": "유해성", "2": "무해성", "3": "약독성", "4": "강독성", "5": "무독성"}
-KEEP_WEEKLY = 12      # 주간보고 최근 몇 회차까지
-KEEP_FLASH = 15       # 속보(특보 발표 등) 최근 몇 건까지
+CACHE = "jelly_cache.json"
+PARSER_VER = 3              # 읽는 방식을 바꾸면 올림 (보관본을 다시 읽음)
+DAYS = 400                  # 최근 며칠 치 목록을 볼지
+REGIONS = ["인천", "경기", "충남", "전북", "전남", "경남", "부산", "울산", "경북", "강원", "제주"]
 
 
+# ── OpenAPI ──
 def call(**params):
-    p = {"key": KEY, **params}
-    for i in range(3):
+    err = None
+    for _ in range(3):
         try:
-            r = requests.get(BASE, params=p, headers=UA, timeout=30)
+            r = requests.get(BASE, params={"key": KEY, **params}, headers=UA, timeout=30)
             r.encoding = "utf-8"
             return r.json()
         except Exception as e:
@@ -33,47 +34,30 @@ def call(**params):
     raise RuntimeError(f"요청 실패: {params.get('id')} {type(err).__name__}")
 
 
-def header(j):
-    h = j.get("header") or {}
-    return str(h.get("resultCode", "")), str(h.get("resultMsg", ""))
-
-
-def items(node, key=None):
-    """응답 안에서 dict 목록을 찾아 돌려줌 (구조가 item / items.item / 단일 dict 등 어느 것이든)"""
+def items(node, key):
+    """응답 안에서 key 이름의 항목(dict)을 모두 찾음"""
     out = []
     def walk(n, k):
-        if isinstance(n, list):
-            if n and all(isinstance(x, dict) for x in n):
-                out.append((k, n))
-            for x in n:
-                walk(x, "__inlist__")
-        elif isinstance(n, dict):
-            scalar = [v for v in n.values() if not isinstance(v, (dict, list))]
-            if k in ("item", "Item", "item2", "Item2") and scalar:
-                out.append((k, [n]))
+        if isinstance(n, dict):
+            if k == key:
+                out.append(n)
             for kk, v in n.items():
                 walk(v, kk)
+        elif isinstance(n, list):
+            for x in n:
+                walk(x, k)
     walk(node, None)
-    if key is None:
-        return out
-    return [x for k, lst in out if (k or "").lower() == key.lower() for x in lst]
-
-
-def num(v):
-    if v is None:
-        return None
-    m = re.search(r"-?\d+(?:\.\d+)?", str(v))
-    return float(m.group()) if m else None
+    return out
 
 
 def clean(v):
-    if v is None:
-        return ""
-    s = str(v)
-    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = str(v or "")
+    s = re.sub(r"<br\s*/?>|</p>", "\n", s, flags=re.I)
     s = re.sub(r"<[^>]+>", "", s)
-    s = s.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-    return re.sub(r"[ \t]+\n", "\n", s).strip()
+    for a, b in (("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("\r", "")):
+        s = s.replace(a, b)
+    s = re.sub(r"[ \t\u3000]+", " ", s)
+    return re.sub(r"\n\s*\n+", "\n", s).strip()
 
 
 def ymd(s):
@@ -81,109 +65,228 @@ def ymd(s):
     return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if len(s) >= 8 else ""
 
 
+# ── 속보(특보) 읽기 ──
+def area_name(s):
+    s = re.sub(r"\s+", " ", s).strip(" ,.·")
+    if "부산" in s or "울산" in s:
+        return "부산·울산 앞바다"
+    return re.sub(r"^(및|그리고)\s*", "", s)
+
+
+def title_level(title):
+    if "해제" in title:
+        return "해제"
+    if "경보" in title:
+        return "경보"
+    if re.search(r"(?<!예비)주의보", title):
+        return "주의보"
+    return "예비주의보"
+
+
+def parse_flash(title, text):
+    """특보 발표·해제 글 → [[단계, 해역, 해파리]]"""
+    body = text
+    m = re.search(r"□[^\n]*해역[^\n]*\n", text)
+    if m:
+        body = text[m.end():]
+    t_lv = title_level(title)
+    out = []
+    for line in body.split("\n"):
+        line = line.strip()
+        if not line.startswith("○"):
+            continue
+        line = line.lstrip("○ ").strip()
+        lv = t_lv
+        if re.search(r"[:：]", line):
+            pre, line = re.split(r"[:：]", line, 1)
+            if "해제" in pre:
+                lv = "해제"
+            elif "예비주의보" in pre:
+                lv = "예비주의보"
+            elif "주의보" in pre:
+                lv = "주의보"
+            elif "경보" in pre:
+                lv = "경보"
+        line = re.sub(r"부산\s*[,_·ㆍ]\s*울산", "부산·울산", line)
+        for mm in re.finditer(r"([가-힣·]+(?:\s+[가-힣·]+)*?\s*앞바다)\s*(?:\(([^)]*)\))?", line):
+            out.append([lv, area_name(mm.group(1)), (mm.group(2) or "").strip()])
+    return out
+
+
+# ── 주간보고 PDF 읽기 ──
+def num(s):
+    s = str(s or "").strip()
+    if not s or s in ("-", "－", "—"):
+        return None
+    m = re.search(r"\d+(?:\.\d+)?", s)
+    return float(m.group()) if m else None
+
+
+def parse_weekly(texts, tables):
+    """texts: 쪽별 글자, tables: 쪽별 표 목록 (pdfplumber)"""
+    full = "\n".join(texts)
+    r = {}
+    m = re.search(r"(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.?)\s*~\s*(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.?|\d{1,2}\.\s*\d{1,2}\.?)", full)
+    r["period"] = re.sub(r"\s+", "", m.group(0)) if m else ""
+    # 요약 (◇ 대량출현해파리 / ◇ 독성해파리)
+    summ = []
+    p1 = texts[0] if texts else ""
+    for mm in re.finditer(r"◇\s*([^\n]+)\n((?:[ \t]*-[^\n]*(?:\n|$))+)", p1):
+        summ.append({"h": mm.group(1).strip(), "t": [x.strip().lstrip("-").strip() for x in mm.group(2).strip().split("\n") if x.strip()]})
+    r["summary"] = summ
+    # 종류별 표
+    sp = []
+    for pg in tables[:3]:
+        for tb in pg:
+            hdr = None
+            for row in tb:
+                cells = [re.sub(r"\s+", "", str(c or "")) for c in row]
+                if "종류" in cells and any("출현율" in c or "출현률" in c for c in cells):
+                    hdr = cells
+                    continue
+                if hdr is None or not row or not row[0]:
+                    continue
+                def g(key):
+                    j = next((j for j, c in enumerate(hdr) if key in c), None)
+                    return str(row[j] or "") if j is not None and j < len(row) else ""
+                name = re.sub(r"\s+", "", str(row[0]))
+                if not name.endswith("해파리"):
+                    continue
+                seas, sites, cur = [], [], None
+                for ln in g("출현해역").split("\n"):
+                    ln = ln.strip()
+                    if ln.startswith("◎"):
+                        seas.append(ln.lstrip("◎ ").replace("출현", "").strip())
+                    elif ln.startswith("○"):
+                        cur = {"d": re.sub(r"출현\s*해역", "", ln.lstrip("○ ")).strip(), "s": []}
+                        sites.append(cur)
+                    elif ln.startswith("-"):
+                        if cur is None:
+                            cur = {"d": "", "s": []}; sites.append(cur)
+                        cur["s"].extend([x.strip() for x in re.split(r"[,，]", ln.lstrip("- ")) if x.strip()])
+                    elif ln and cur is not None and cur["s"]:
+                        cur["s"][-1] += " " + ln
+                rc = g("출현율") or g("출현률")
+                rate = []
+                for mm in re.finditer(r"(\d+(?:\.\d+)?\s*%\s*미만|\d+(?:\.\d+)?\s*%|-)\s*\((\d{1,2}/\d{1,2})\)", rc):
+                    v = mm.group(1)
+                    rate.append([mm.group(2), 0.0 if "미만" in v else (None if v == "-" else float(re.sub(r"[^\d.]", "", v)))])
+                sp.append({"name": name, "tox": re.sub(r"\s+", "", g("독성")), "seas": seas, "sites": sites, "rate": rate})
+    r["species"] = sp
+    # 웹 신고, 조치사항, 금후전망
+    m = re.search(r"웹\s*\(web\)\s*신고\s*\(([^)]*)\)\s*총\s*:?\s*(\d+)\s*건", full)
+    r["web"] = {"p": m.group(1), "n": int(m.group(2))} if m else None
+    def sect(a):
+        m = re.search(a + r"[^\n]*\n(.*?)(?=\n\s*□|\n-\s*\d+\s*-|\n【|$)", full, re.S)
+        if not m:
+            return ""
+        return re.sub(r"\n(?![○\-])", " ", m.group(1).strip())
+    r["act"] = sect(r"□\s*조치\s*사항")
+    r["outlook"] = sect(r"□\s*금후\s*전망")
+    # 지역별 출현율 표
+    reg = {}
+    for pg in tables:
+        for tb in pg:
+            if not tb or not any("노무라" in str(c or "") for c in tb[0]):
+                continue
+            hd = [str(c or "") for c in tb[0]]
+            ci = {k: next((j for j, c in enumerate(hd) if w in c), None) for k, w in (("nom", "노무라"), ("bor", "보름달물"), ("etc", "기타"))}
+            for row in tb[1:]:
+                nm = re.sub(r"\s+", "", str(row[0] or ""))
+                key = next((x for x in REGIONS if nm.startswith(x)), None)
+                if key:
+                    reg[key] = [num(row[ci[k]]) if ci[k] is not None and ci[k] < len(row) else None for k in ("nom", "bor", "etc")]
+    r["region"] = reg
+    return r
+
+
+def read_pdf(url, want_map=False):
+    import pdfplumber
+    pdf = requests.get(url, headers=UA, timeout=90).content
+    texts, tables, map_page = [], [], None
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        for i, pg in enumerate(doc.pages):
+            t = pg.extract_text() or ""
+            texts.append(t)
+            tables.append(pg.extract_tables() or [])
+            if map_page is None and "분포도" in t and "붙임" in t:
+                map_page = i
+        if want_map and map_page is not None:
+            im = doc.pages[map_page].to_image(resolution=110).original.convert("RGB")
+            im.save("jelly_map.jpg", "JPEG", quality=72, optimize=True)
+    return texts, tables, map_page is not None
+
+
 def main():
     if not KEY:
         sys.exit("NIFS_API_KEY 가 없습니다. 저장소 Settings > Secrets 에 넣어 주세요.")
     today = datetime.utcnow() + timedelta(hours=9)
-    lst = call(id="jellyList", sdate=(today - timedelta(days=400)).strftime("%Y%m%d"), edate=today.strftime("%Y%m%d"))
-    code, msg = header(lst)
-    print("jellyList:", code, msg)
-    if code not in ("00", "0", "") and not items(lst):
-        sys.exit(f"목록 요청 실패: {code} {msg}")
+    lst = call(id="jellyList", sdate=(today - timedelta(days=DAYS)).strftime("%Y%m%d"), edate=today.strftime("%Y%m%d"))
+    rows, seen = [], set()
+    for it in items(lst, "item"):
+        k = str(it.get("board_idx") or "")
+        if k and k not in seen:
+            seen.add(k); rows.append(it)
+    rows.sort(key=lambda it: (re.sub(r"\D", "", str(it.get("inpt_date", ""))), str(it.get("board_idx"))), reverse=True)
+    print("목록:", len(rows), "건")
 
-    rows = []
-    for _, group in items(lst):
-        for it in group:
-            if "board_idx" in it or "board_subject" in it:
-                rows.append(it)
-    seen, uniq = set(), []
+    try:
+        cache = json.load(open(CACHE, encoding="utf-8"))
+    except Exception:
+        cache = {}
+    if cache.get("_v") != PARSER_VER:
+        cache = {"_v": PARSER_VER}
+
+    weekly, flash = [], []
+    first_weekly = True
     for it in rows:
-        k = str(it.get("board_idx"))
-        if k not in seen:
-            seen.add(k); uniq.append(it)
-    uniq.sort(key=lambda it: (re.sub(r"\D", "", str(it.get("inpt_date", ""))), str(it.get("board_idx"))), reverse=True)
-    print("목록 건수:", len(uniq))
-
-    weekly_list = [it for it in uniq if str(it.get("gbn")) == "0"][:KEEP_WEEKLY]
-    flash_list = [it for it in uniq if str(it.get("gbn")) == "1"][:KEEP_FLASH]
-
-    raw_sample = {"list_first": uniq[:3]}
-    weekly = []
-    for n, it in enumerate(weekly_list):
-        d = call(id="jellyDetail2", srcode=str(it.get("board_idx")))
-        if n == 0:
-            raw_sample["weekly_detail"] = d
-        main_items = items(d, "item") or [x for _, g in items(d) for x in g if "rdate" in x][:1]
-        file_url = ""
-        if not main_items:  # 상세 칸이 비어 있으면(최근 보고는 PDF만 올림) 첨부 PDF 주소라도 받음
-            d1 = call(id="jellyDetail", srcode=str(it.get("board_idx")))
-            fl = [x.get("board_file") for x in items(d1, "item2") if x.get("board_file")]
-            file_url = fl[0] if fl else ""
-            if n == 0 and file_url and os.environ.get("JELLY_PDF_SAMPLE"):
+        sid, title, date = str(it["board_idx"]), clean(it.get("board_subject")), ymd(it.get("inpt_date"))
+        is_week = str(it.get("gbn")) == "0"
+        c = cache.get(sid)
+        need_map = is_week and first_weekly and (cache.get("_map") != sid or not os.path.exists("jelly_map.jpg"))
+        if c is None or need_map:
+            d = call(id="jellyDetail", srcode=sid)
+            it1 = (items(d, "item") or [{}])[0]
+            files = [x.get("board_file") for x in items(d, "item2") if x.get("board_file")]
+            c = {"file": files[0] if files else "", "text": clean(it1.get("board_context"))[:3000]}
+            if is_week and c["file"]:
                 try:
-                    import pdfplumber, io
-                    pdf = requests.get(file_url, headers=UA, timeout=60).content
-                    with pdfplumber.open(io.BytesIO(pdf)) as doc:
-                        txt = "\n\n=== PAGE ===\n".join((pg.extract_text() or "") for pg in doc.pages)
-                        tbl = [pg.extract_tables() for pg in doc.pages]
-                    with open("jelly_pdf_sample.txt", "w", encoding="utf-8") as f:
-                        f.write(txt + "\n\n=== TABLES ===\n" + json.dumps(tbl, ensure_ascii=False))
-                    print("PDF 쪽수:", len(tbl))
+                    texts, tables, has_map = read_pdf(c["file"], want_map=first_weekly)
+                    c["w"] = parse_weekly(texts, tables)
+                    if first_weekly and has_map:
+                        cache["_map"] = sid
                 except Exception as e:
-                    print("PDF 읽기 실패:", type(e).__name__, e)
-        sp_items = items(d, "item2")
-        m = main_items[0] if main_items else {}
-        reg = {}
-        for c, name in REGIONS.items():
-            vals = {sp: num(m.get(f"{sp}_ratio_{c}")) for sp in ("nom", "bor", "etc")}
-            if any(v is not None for v in vals.values()):
-                reg[name] = vals
-        week = {}
-        for sp in ("nom", "bor", "etc"):
-            seq = []
-            for i in ("01", "02", "03"):
-                v = num(m.get(f"week_{sp}_{i}"))
-                dt = clean(m.get(f"week_{sp}_dt_{i}"))
-                if v is not None or dt:
-                    seq.append([dt, v])
-            week[sp] = seq
-        species = []
-        for s in sp_items:
-            if not (s.get("jf_name") or s.get("news_desc")):
-                continue
-            species.append({"name": clean(s.get("jf_name")), "area": clean(s.get("news_desc")),
-                            "temp": clean(s.get("wtr_tmp_desc")), "tox": TOX.get(str(s.get("jf_kbn")), clean(s.get("jf_kbn")))})
-        weekly.append({
-            "id": str(it.get("board_idx")), "title": clean(it.get("board_subject")), "date": ymd(it.get("inpt_date")),
-            "rdate": clean(m.get("rdate")), "note": clean(m.get("news_etc")),
-            "act": clean(m.get("news_desc_01")), "coop": clean(m.get("news_desc_02")), "outlook": clean(m.get("news_desc_03")),
-            "nomRate": clean(m.get("news_nom_nam")), "borRate": clean(m.get("news_bor_nam")),
-            "picDesc": clean(m.get("news_pic_desc")), "pic": clean(m.get("news_pic_nam")),
-            "track": clean(m.get("news_track")), "trackDesc": clean(m.get("news_track_desc")),
-            "pdf": clean(m.get("pdf_nam")) or file_url, "xlsx": clean(m.get("xlsx_nam")), "region": reg, "week": week, "species": species,
-        })
-        time.sleep(0.5)
+                    print("PDF 읽기 실패:", title, type(e).__name__, e)
+                    c["w"] = None
+            cache[sid] = c
+            time.sleep(0.4)
+        if is_week:
+            first_weekly = False
+            m = re.search(r"(\d+)\s*(?:회차|호)", title)
+            weekly.append({"id": sid, "title": title, "date": date, "no": int(m.group(1)) if m else None,
+                           "pdf": c.get("file", ""), **(c.get("w") or {})})
+        else:
+            flash.append({"id": sid, "title": title, "date": date, "file": c.get("file", ""),
+                          "ev": parse_flash(title, c.get("text", "")), "text": c.get("text", "")})
 
-    flashes = []
-    for n, it in enumerate(flash_list):
-        d = call(id="jellyDetail", srcode=str(it.get("board_idx")))
-        if n == 0:
-            raw_sample["flash_detail"] = d
-        m = (items(d, "item") or [{}])[0]
-        files = [x.get("board_file") for x in items(d, "item2") if x.get("board_file")]
-        flashes.append({"file": files[0] if files else "","id": str(it.get("board_idx")), "title": clean(it.get("board_subject")),
-                        "date": ymd(it.get("inpt_date")), "writer": clean(it.get("board_writer")),
-                        "text": clean(m.get("board_context"))[:4000]})
-        time.sleep(0.5)
+    # 특보 상태 (발표·해제를 날짜순으로 반영)
+    state = {}
+    for f in sorted(flash, key=lambda x: (x["date"], x["id"])):
+        for lv, area, sp in f["ev"]:
+            if lv == "해제":
+                state.pop(area, None)
+            else:
+                state[area] = {"lv": lv, "sp": sp, "since": f["date"]}
 
-    def scrub(t):  # 혹시 응답에 인증키가 섞여 있으면 지움
+    data = {"up": today.strftime("%Y-%m-%d %H:%M"), "weekly": weekly, "flash": flash, "state": state,
+            "map_of": cache.get("_map", "")}
+    def scrub(t):
         return t.replace(KEY, "***") if len(KEY) >= 8 else t
-    data = {"up": today.strftime("%Y-%m-%d %H:%M"), "weekly": weekly, "flash": flashes}
     with open("jelly_data.js", "w", encoding="utf-8") as f:
         f.write(scrub("window.JL_DATA=" + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";"))
-    with open("jelly_raw.json", "w", encoding="utf-8") as f:
-        f.write(scrub(json.dumps(raw_sample, ensure_ascii=False, indent=1)))
-    print("주간보고", len(weekly), "건 / 속보", len(flashes), "건 저장")
+    with open(CACHE, "w", encoding="utf-8") as f:
+        f.write(scrub(json.dumps(cache, ensure_ascii=False, separators=(",", ":"))))
+    print("주간보고", len(weekly), "건 / 속보", len(flash), "건 / 현재 특보", len(state), "곳")
 
 
 if __name__ == "__main__":
