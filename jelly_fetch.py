@@ -114,6 +114,23 @@ def main():
         if n == 0:
             raw_sample["weekly_detail"] = d
         main_items = items(d, "item") or [x for _, g in items(d) for x in g if "rdate" in x][:1]
+        file_url = ""
+        if not main_items:  # 상세 칸이 비어 있으면(최근 보고는 PDF만 올림) 첨부 PDF 주소라도 받음
+            d1 = call(id="jellyDetail", srcode=str(it.get("board_idx")))
+            fl = [x.get("board_file") for x in items(d1, "item2") if x.get("board_file")]
+            file_url = fl[0] if fl else ""
+            if n == 0 and file_url and os.environ.get("JELLY_PDF_SAMPLE"):
+                try:
+                    import pdfplumber, io
+                    pdf = requests.get(file_url, headers=UA, timeout=60).content
+                    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+                        txt = "\n\n=== PAGE ===\n".join((pg.extract_text() or "") for pg in doc.pages)
+                        tbl = [pg.extract_tables() for pg in doc.pages]
+                    with open("jelly_pdf_sample.txt", "w", encoding="utf-8") as f:
+                        f.write(txt + "\n\n=== TABLES ===\n" + json.dumps(tbl, ensure_ascii=False))
+                    print("PDF 쪽수:", len(tbl))
+                except Exception as e:
+                    print("PDF 읽기 실패:", type(e).__name__, e)
         sp_items = items(d, "item2")
         m = main_items[0] if main_items else {}
         reg = {}
@@ -143,7 +160,7 @@ def main():
             "nomRate": clean(m.get("news_nom_nam")), "borRate": clean(m.get("news_bor_nam")),
             "picDesc": clean(m.get("news_pic_desc")), "pic": clean(m.get("news_pic_nam")),
             "track": clean(m.get("news_track")), "trackDesc": clean(m.get("news_track_desc")),
-            "pdf": clean(m.get("pdf_nam")), "xlsx": clean(m.get("xlsx_nam")), "region": reg, "week": week, "species": species,
+            "pdf": clean(m.get("pdf_nam")) or file_url, "xlsx": clean(m.get("xlsx_nam")), "region": reg, "week": week, "species": species,
         })
         time.sleep(0.5)
 
