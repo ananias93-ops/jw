@@ -110,7 +110,7 @@ def main():
     raw_sample = {"list_first": uniq[:3]}
     weekly = []
     for n, it in enumerate(weekly_list):
-        d = call(id="jellyDetail", srcode=str(it.get("board_idx")))
+        d = call(id="jellyDetail2", srcode=str(it.get("board_idx")))
         if n == 0:
             raw_sample["weekly_detail"] = d
         main_items = items(d, "item") or [x for _, g in items(d) for x in g if "rdate" in x][:1]
@@ -141,7 +141,9 @@ def main():
             "rdate": clean(m.get("rdate")), "note": clean(m.get("news_etc")),
             "act": clean(m.get("news_desc_01")), "coop": clean(m.get("news_desc_02")), "outlook": clean(m.get("news_desc_03")),
             "nomRate": clean(m.get("news_nom_nam")), "borRate": clean(m.get("news_bor_nam")),
-            "picDesc": clean(m.get("news_pic_desc")), "region": reg, "week": week, "species": species,
+            "picDesc": clean(m.get("news_pic_desc")), "pic": clean(m.get("news_pic_nam")),
+            "track": clean(m.get("news_track")), "trackDesc": clean(m.get("news_track_desc")),
+            "pdf": clean(m.get("pdf_nam")), "xlsx": clean(m.get("xlsx_nam")), "region": reg, "week": week, "species": species,
         })
         time.sleep(0.5)
 
@@ -151,7 +153,8 @@ def main():
         if n == 0:
             raw_sample["flash_detail"] = d
         m = (items(d, "item") or [{}])[0]
-        flashes.append({"id": str(it.get("board_idx")), "title": clean(it.get("board_subject")),
+        files = [x.get("board_file") for x in items(d, "item2") if x.get("board_file")]
+        flashes.append({"file": files[0] if files else "","id": str(it.get("board_idx")), "title": clean(it.get("board_subject")),
                         "date": ymd(it.get("inpt_date")), "writer": clean(it.get("board_writer")),
                         "text": clean(m.get("board_context"))[:4000]})
         time.sleep(0.5)
