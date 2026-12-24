@@ -8,7 +8,7 @@ on:
 jobs:
   jelly:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,13 +21,14 @@ jobs:
         env:
           NIFS_API_KEY: ${{ secrets.NIFS_API_KEY }}
           TZ: Asia/Seoul
-          JELLY_PDF_SAMPLE: "1"
         run: python jelly_fetch.py
       - name: 결과 올리기
         run: |
           git config user.name "jelly-bot"
           git config user.email "jelly-bot@users.noreply.github.com"
-          git add jelly_data.js jelly_raw.json jelly_pdf_sample.txt || true
-          git add jelly_data.js jelly_raw.json
+          git rm -q --cached --ignore-unmatch jelly_raw.json jelly_pdf_sample.txt
+          rm -f jelly_raw.json jelly_pdf_sample.txt
+          git add jelly_data.js jelly_cache.json
+          [ -f jelly_map.jpg ] && git add jelly_map.jpg
           git commit -m "해파리 자료 시험 수집" || echo "바뀐 것 없음"
           git push
