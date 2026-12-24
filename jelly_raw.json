@@ -1,0 +1,69 @@
+{
+ "list_first": [
+  {
+   "board_idx": "20261210133734126CFS",
+   "board_subject": "해파리 모니터링 주간보고 32회차(2026년 12월 10일)",
+   "board_writer": "기후변화연구과",
+   "inpt_date": "20261210",
+   "gbn": "0"
+  },
+  {
+   "board_idx": "20261203151759629WPZ",
+   "board_subject": "해파리 모니터링 주간보고 31회차(2026년 12월 3일)",
+   "board_writer": "기후변화연구과",
+   "inpt_date": "20261203",
+   "gbn": "0"
+  },
+  {
+   "board_idx": "20261126100012575QWD",
+   "board_subject": "해파리 모니터링 주간보고 30회차(2026년 11월 26일)",
+   "board_writer": "기후변화연구과",
+   "inpt_date": "20261126",
+   "gbn": "0"
+  }
+ ],
+ "weekly_detail": {
+  "header": {
+   "resultCode": "00",
+   "resultMsg": "success"
+  },
+  "body": {
+   "item": [
+    {
+     "srcode": "20261210133734126CFS",
+     "board_subject": "해파리 모니터링 주간보고 32회차(2026년 12월 10일)",
+     "board_writer": "기후변화연구과",
+     "inpt_date": "2026-12-10",
+     "board_context": "<p>해파리 모니터링 주간보고 32회차(2026년 12월 10일)</p>",
+     "item2": [
+      {
+       "board_file": "https://nifs.go.kr/cmmnFile/getCmmnFile.do?FILE_ID=DX5-1796877427643-1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "flash_detail": {
+  "header": {
+   "resultCode": "00",
+   "resultMsg": "success"
+  },
+  "body": {
+   "item": [
+    {
+     "srcode": "20261008165315653GTP",
+     "board_subject": "해파리 특보 전체 해역 해제 발표(10월 8일 16시)",
+     "board_writer": "수산재해대응팀",
+     "inpt_date": "2026-10-08",
+     "board_context": "<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\">□ 근거</p>\r\n<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\">○ 국가위기관리 기본지침(대통령 훈령 제454조), 농어업재해대책법(제2조), 재난 및 안전관리기본법 시행령(제3조2)에 근거한</p>\r\n<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\"> 「해파리 대량출현 위기관리 표준매뉴얼」,「해파리 대량출현 위기대응 실무매뉴얼<span style=\"font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 10pt;\">」,</span><span style=\"font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 10pt;\">「2026년 해파리  어업피해 방지 대책</span><span style=\"font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 10pt;\">」</span></p>\r\n<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\">  </p>\r\n<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\">□ 해파리 특보 해제 해역 </p>\r\n<p style=\"line-height: 21.3333px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-size: 13.3333px;\">○  전남 남해 앞바다, 경남 남해 앞바다, 부산_울산 앞바다. 경북 동해 앞바다 </p>",
+     "item2": [
+      {
+       "board_file": "https://nifs.go.kr/cmmnFile/getCmmnFile.do?FILE_ID=DX5-1791446014704-1"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
