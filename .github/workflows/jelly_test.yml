@@ -1,0 +1,31 @@
+# 해파리 자료 수집 시험 (손으로 실행할 때만 돎)
+# 인증키는 저장소 Secrets 의 NIFS_API_KEY 를 씀
+name: 해파리 자료 시험 수집
+
+on:
+  workflow_dispatch:
+
+jobs:
+  jelly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: 해파리 자료 받기
+        env:
+          NIFS_API_KEY: ${{ secrets.NIFS_API_KEY }}
+          TZ: Asia/Seoul
+        run: python jelly_fetch.py
+      - name: 결과 올리기
+        run: |
+          git config user.name "jelly-bot"
+          git config user.email "jelly-bot@users.noreply.github.com"
+          git add jelly_data.js jelly_raw.json
+          git commit -m "해파리 자료 시험 수집" || echo "바뀐 것 없음"
+          git push
