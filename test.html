@@ -2945,7 +2945,6 @@ function setView(v,quiet){if(!TITLES[v])v='suon';var bm=curBM();V.bm=bm;V.cur=v;
   var dmg=document.getElementById('panel-2');document.body.style.overflow=dmg&&dmg.classList.contains('active')?'auto':'hidden';
   setTimeout(function(){maps.forEach(function(m){if(m)m.invalidateSize()})},30)}
  else{document.body.style.overflow='hidden';var o=V[v];if(o.map){setBM(o,bm);setTimeout(function(){o.map.invalidateSize()},30)}else(v==='redtide'?startRT:startHX)()}
- try{history.replaceState(null,'',v==='suon'?location.pathname+location.search:'#'+v)}catch(e){}
  if(!quiet&&mobile.matches&&!document.body.classList.contains('side-closed'))document.getElementById('side-btn').click()}
 window.fdSetView=setView;window.fdViews=V;
 var tm=document.querySelector('.fd-menu');
@@ -3175,8 +3174,8 @@ document.addEventListener('click',function(e){if(V.cur!=='hypoxia')return;var t=
 pick('all');
 }
 
-/* 주소 끝에 #redtide / #hypoxia 가 있으면 그 화면으로 시작 */
-var h0=(location.hash||'').slice(1);if(h0==='redtide'||h0==='hypoxia')setView(h0,true);
+/* 주소 끝에 #redtide / #hypoxia 를 붙여 열면 그 화면으로 시작 (주소창에는 남기지 않음) */
+var h0=(location.hash||'').slice(1);if(h0==='redtide'||h0==='hypoxia'){setView(h0,true);try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
 })();
 </script>
 <style>
