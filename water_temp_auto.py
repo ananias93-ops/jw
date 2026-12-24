@@ -1015,7 +1015,7 @@ map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산
 map.createPane('farm').style.zIndex=350;map.createPane('cell').style.zIndex=370;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('cell').style.pointerEvents='none';
 mkBase(V.redtide,map);
 var PAD=Math.min(innerWidth,innerHeight)<700?1:.5,fr=L.canvas({pane:'farm',padding:PAD});
-var cities=mkCities(map,RT_DATA.labels);
+var cities=[];
 var farms=null;
 $('farm').onclick=function(){if(!farms)farms=mkFarms(map,'farm',fr);if(!farms)return;var on=!map.hasLayer(farms);if(on)farms.addTo(map);else map.removeLayer(farms);this.setAttribute('aria-pressed',on)};
 map.getPane('cell').style.opacity=.78;
@@ -1114,15 +1114,16 @@ var map=L.map('hx-map',{zoomControl:false,preferCanvas:true,maxBounds:[[31,121],
 map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 산소부족 물덩어리 속보');
 map.createPane('dof').style.zIndex=300;map.createPane('farm').style.zIndex=350;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('dof').style.pointerEvents='none';
 map.createPane('mask').style.zIndex=320;map.getPane('mask').style.pointerEvents='none';
-/* 분포도 가장자리 정리: 그림을 오려낸 해안선(원래 지도와 같은 선)으로 육지를 덮음 (흑색지도에서만) */
-var mr=L.canvas({pane:'mask',padding:.5}),mask=L.layerGroup((HX_DATA.land||[]).map(function(r){return L.polygon(r.map(function(p){return[p[1],p[0]]}),{pane:'mask',renderer:mr,stroke:true,color:'#474749',weight:.6,fillColor:'#474749',fillOpacity:1,interactive:false})}));
-V.hypoxia.onBM=function(m){if(m==='night'){if(!map.hasLayer(mask))mask.addTo(map)}else if(map.hasLayer(mask))map.removeLayer(mask)};
-mkBase(V.hypoxia,map);
-var cities=mkCities(map,HX_DATA.labels);
-var fr=L.canvas({pane:'farm',padding:.3}),farms=null,field=true;
+/* 분포도 가장자리 정리: 분포도가 있는 만의 해안선 바로 안쪽 띠(약 200 m)만 육지색으로 덮음 (흑색지도 + 분포도 켰을 때만) */
+var mr=L.canvas({pane:'mask',padding:.5}),mask=L.layerGroup((HX_DATA.mask||[]).map(function(r){return L.polygon(r.map(function(ring){return ring.map(function(p){return[p[1],p[0]]})}),{pane:'mask',renderer:mr,stroke:false,fillColor:'#474749',fillOpacity:1,interactive:false})}));
+var updMask=function(){var on=V.hypoxia.bm==='night'&&field;if(on&&!map.hasLayer(mask))mask.addTo(map);else if(!on&&map.hasLayer(mask))map.removeLayer(mask)};
+V.hypoxia.onBM=function(){updMask()};
+var field=true;mkBase(V.hypoxia,map);
+var cities=[];
+var fr=L.canvas({pane:'farm',padding:.3}),farms=null;
 $('farm').onclick=function(){if(!farms)farms=mkFarms(map,'farm',fr);if(!farms)return;var on=!map.hasLayer(farms);if(on)farms.addTo(map);else map.removeLayer(farms);this.setAttribute('aria-pressed',on)};
 var names=false,imgs={};
-$('fld').onclick=function(){field=!field;this.setAttribute('aria-pressed',field);draw()};
+$('fld').onclick=function(){field=!field;this.setAttribute('aria-pressed',field);updMask();draw()};
 $('name').onclick=function(){names=!names;this.setAttribute('aria-pressed',names);tidy()};
 /* 정점 */
 var dots=L.svg({padding:.3}),layer=L.layerGroup().addTo(map),mk={},pops={};
