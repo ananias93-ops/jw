@@ -2751,7 +2751,7 @@ if (host.querySelector('button')) old.style.display = 'none';
 <div class="vpanel" id="vp-jf">
  <div class="v-map" id="jf-map"></div>
  <div class="basemap-btn-group v-bm" aria-label="배경지도 선택"><button type="button" class="basemap-btn" data-mode="night">흑색지도</button><button type="button" class="basemap-btn" data-mode="white">백색지도</button><button type="button" class="basemap-btn" data-mode="satellite">영상지도</button></div>
- <div class="v-ov"><button type="button" id="jf-wrn" aria-pressed="true">특보 해역</button><button type="button" id="jf-img" aria-pressed="false" hidden>원문 분포도</button><button type="button" id="jf-farm" aria-pressed="false">양식장</button></div>
+ <div class="v-ov"><button type="button" id="jf-wrn" aria-pressed="true" title="특보 해역 (발표문 해역도를 옮긴 참고용 경계)">특보 해역<sup class="jf-ref">참고</sup></button><button type="button" id="jf-img" aria-pressed="false" hidden>원문 분포도</button><button type="button" id="jf-farm" aria-pressed="false">양식장</button></div>
  <div class="jf-lg" id="jf-lg"></div>
 </div>
 <div class="v-hist" id="jf-pic" hidden><div class="box jf-picbox" role="dialog" aria-modal="true" aria-label="원문 분포도" tabindex="-1"></div></div>
@@ -2976,6 +2976,8 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .v-body .fl .pic{margin-left:6px;margin-top:0;}
 .v-body .wn .pic:hover,.v-body .fl .pic:hover{background:#3a3a3a;color:#fff;}
 .jf-picbox .cap{color:#d4d4d4;font-size:12.5px;margin:14px 0 0;}
+
+.v-ov .jf-ref{font-size:9px;font-weight:500;margin-left:2px;vertical-align:super;line-height:0;opacity:.75;}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
