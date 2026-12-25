@@ -2979,6 +2979,9 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 
 .v-ov .jf-ref{font-size:9px;font-weight:500;margin-left:2px;vertical-align:super;line-height:0;opacity:.75;}
 #jf-map .leaflet-interactive:focus,#jf-map path:focus,#jf-map .leaflet-marker-icon:focus{outline:none;}
+.pp .zh{margin-top:8px;padding-top:6px;border-top:1px solid #ffffff1f;}
+.pp .zh>small{display:block;color:#9e9e9e;font-size:11px;margin-bottom:2px;}
+.pp .zh .r.fut{opacity:.45;}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
@@ -3278,6 +3281,12 @@ var at=W.length-1,off={},playing=false,raf=0;
 /* 그 주 보고일 기준 특보 상태 */
 function stateAt(d){var s={},last=null;F.forEach(function(f){if(f.date>d)return;last=f;(f.ev||[]).forEach(function(e){if(e[0]=='해제')delete s[e[1]];else s[e[1]]={lv:e[0],sp:e[2],since:f.date,f:f}})});return{s:s,last:last}}
 var aprov=function(a){return/부산|울산/.test(a)?['부산','울산']:/인천|경기/.test(a)?['인천','경기']:[a.split(' ')[0]]};
+/* 그 해 이 해역의 특보 이력 (발표·상향·해제) */
+function zhist(a,w){var y=w.date.slice(0,4),cur=null,rows=[];F.forEach(function(f){if(f.date.slice(0,4)!=y)return;(f.ev||[]).forEach(function(e){if(e[1]!=a)return;var lv=e[0],k;
+ if(lv=='해제'){if(!cur)return;k='해제'}else if(!cur)k='발표';else k=LVN[lv]>LVN[cur]?'상향':LVN[lv]<LVN[cur]?'하향':'유지';
+ rows.push({d:f.date,lv:lv,k:k,sp:e[2],fut:f.date>w.date});cur=lv=='해제'?null:lv})});
+ if(!rows.length)return'<div class="r"><span><small>'+y+'년 특보 이력 없음</small></span></div>';
+ return'<div class="zh"><small>'+y+'년 특보 이력</small>'+rows.map(function(r){return'<div class="r'+(r.fut?' fut':'')+'"><span>'+md(r.d)+' '+(r.lv=='해제'?'해제':esc(r.lv)+' '+r.k)+(r.sp&&r.lv!='해제'?'<small>'+esc(r.sp)+'</small>':'')+'</span>'+(r.lv=='해제'?'':'<span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+LV[r.lv]+'"></i></span>')+'</div>'}).join('')+'</div>'}
 function zlab(a,f){var o=[];aprov(a).forEach(function(pv){var l=((f&&f.sgg)||{})[pv];if(!l)return;if(l.indexOf('*')>=0)o.push(pv+' 전역');else l.forEach(function(n){o.push(n.split(' ')[1])})});return o.join(', ')}
 function zsgg(a,f,ns){var o=[];aprov(a).forEach(function(pv){var l=((f&&f.sgg)||{})[pv];if(!l||ns&&l.indexOf('*')>=0)return;l.forEach(function(n){if(n=='*')Object.keys(SGG).forEach(function(k){if(k.indexOf(pv+' ')==0&&o.indexOf(k)<0)o.push(k)});else if(SGG[n]&&o.indexOf(n)<0)o.push(n)})});return o}
 function spark(r){var v=r.slice().reverse().map(function(x){return x[1]==null?0:x[1]});if(v.length<2)return'';var mx=Math.max.apply(0,v)||1,w=64,h=24;var pts=v.map(function(y,i){return(i*(w-6)/(v.length-1)+3).toFixed(1)+','+(h-3-y/mx*(h-6)).toFixed(1)}).join(' ');return'<svg width="'+w+'" height="'+h+'" aria-hidden="true"><polyline points="'+pts+'" fill="none" stroke="#9e9e9e" stroke-width="1.6"/>'+pts.split(' ').map(function(p,i){var q=p.split(',');return'<circle cx="'+q[0]+'" cy="'+q[1]+'" r="'+(i==v.length-1?3:2)+'" fill="'+(i==v.length-1?'#fff':'#9e9e9e')+'"/>'}).join('')+'</svg>'}
@@ -3298,7 +3307,7 @@ function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.len
    .bindPopup('<div class="pp"><b>'+esc(n)+'</b>'+L2.map(function(y){return'<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+spc(y.n)+';margin-right:6px"></i>'+esc(y.n)+'<small>'+esc(y.tox||'')+'</small></span><span>'+esc(y.d||'출현')+'</span></div>'}).join('')+'<div class="r"><span><small>'+esc(wlab(w))+' ('+esc(period(w))+')</small></span></div></div>').addTo(siteL)});
  /* 지도: 특보 해역 */
  zoneL.clearLayers();var st=stateAt(w.date),act=Object.keys(st.s).sort(function(a,b){return LVN[st.s[b].lv]-LVN[st.s[a].lv]});
- var ring=0;if(showZ)Object.keys(ZPOLY).forEach(function(a){var x=st.s[a],c=x?LV[x.lv]:'#9e9e9e';L.polygon(ZPOLY[a],{pane:'zone',color:c,weight:x?1.6:1,opacity:x?.9:.35,dashArray:x?null:'3 4',fillColor:c,fillOpacity:x?.22:.03,smoothFactor:.5}).bindTooltip(esc(a)+(x?' · '+esc(x.lv):''),{sticky:true,direction:'top'}).bindPopup('<div class="pp"><b>'+esc(a)+'</b><div class="r"><span>'+(x?esc(x.sp||'')+'<small>'+md(x.since)+' 발표</small>':'<small>'+md(w.date)+' 기준 발효 중인 특보 없음</small>')+'</span><span>'+(x?esc(x.lv):'')+'</span></div></div>').addTo(zoneL)});
+ var ring=0;if(showZ)Object.keys(ZPOLY).forEach(function(a){var x=st.s[a],c=x?LV[x.lv]:'#9e9e9e';L.polygon(ZPOLY[a],{pane:'zone',color:c,weight:x?1.6:1,opacity:x?.9:.35,dashArray:x?null:'3 4',fillColor:c,fillOpacity:x?.22:.03,smoothFactor:.5}).bindTooltip(esc(a)+(x?' · '+esc(x.lv):''),{sticky:true,direction:'top'}).bindPopup('<div class="pp"><b>'+esc(a)+'</b><div class="r"><span>'+(x?esc(x.sp||'')+'<small>'+md(x.since)+' 발표</small>':'<small>'+md(w.date)+' 기준 발효 중인 특보 없음</small>')+'</span><span>'+(x?esc(x.lv):'')+'</span></div>'+zhist(a,w)+'</div>').addTo(zoneL)});
  if(showZ)act.forEach(function(a){var p=ZONE[a];if(!p)return;var c=LV[st.s[a].lv];zsgg(a,st.s[a].f,1).forEach(function(n){ring++;L.circleMarker(SGG[n],{pane:'zone',radius:15,color:c,weight:2,dashArray:'4 3',fillColor:c,fillOpacity:.18,interactive:false}).addTo(zoneL)});
   L.marker(p,{pane:'zl',interactive:false,keyboard:false,icon:L.divIcon({className:'jf-zone',iconSize:[0,0],html:'<span style="background:'+c+'">'+esc(a.replace(' 앞바다',''))+' '+esc(st.s[a].lv)+'</span>'})}).addTo(zoneL)});
  /* 범례 */
