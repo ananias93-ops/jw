@@ -2910,9 +2910,15 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 
 /* ── 해파리 ── */
 #jf-wl{max-height:340px;}
-#jf-sp{margin-top:10px;}
-#jf-sp button{flex:1 1 auto;padding:0 8px;}
-#jf-sp button i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:1px;}
+#jf-sp{margin-top:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:3px;}
+#jf-sp button{height:30px;padding:0 6px;font-size:11.5px;text-align:left;display:flex;align-items:center;justify-content:flex-start;}
+#jf-sp button.all{grid-column:1/-1;justify-content:center;}
+#jf-sp button.all small{font-weight:400;color:inherit;opacity:.7;margin-left:4px;}
+#jf-sp button i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;flex-shrink:0;}
+#jf-sp button.on{color:#fff;background:#303030;}
+#jf-sp button.off{opacity:.32;cursor:default;font-weight:500;}
+#jf-sp button.off i{background:#777!important;}
+#jf-sp button[aria-pressed="true"]{background:#f1f1f1;color:#1b1b1b;}
 .v-body .wn{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:12px 14px;margin-top:14px;}
 .v-body .wn>small{display:block;color:#9e9e9e;font-size:11.5px;}
 .v-body .wn strong{display:block;font-size:17px;letter-spacing:-.02em;margin:2px 0 4px;}
@@ -2962,6 +2968,11 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .jf-picbox{width:760px!important;padding:16px!important;}
 .jf-picbox img{display:block;width:100%;height:auto;border-radius:8px;background:#fff;margin-top:10px;}
 .jf-picbox p{color:#9e9e9e;font-size:11.5px;margin:8px 0 0;}
+
+.vpanel .jfm{background:none;border:0;}
+.vpanel .jfm span{display:flex;gap:2px;padding:3px;border-radius:999px;background:#1b1b1bd0;border:1px solid #ffffff30;transform:translate(-50%,-50%);width:max-content;box-shadow:0 1px 6px #0009;cursor:pointer;}
+.vpanel .jfm i{display:block;width:10px;height:10px;border-radius:50%;}
+.vpanel .jfm i.h{width:12px;height:12px;margin:-1px 0;box-shadow:0 0 0 2px #fff;}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
@@ -3238,12 +3249,14 @@ var $=function(i){return document.getElementById('jf-'+i)},esc=function(s){retur
 var J=JL_DATA,W=(J.weekly||[]).filter(function(w){return w.period||w.species}).slice().reverse(),F=(J.flash||[]).slice().sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0});
 if(!W.length){$('body').innerHTML='<p class="v-empty">주간보고 자료가 없어요.</p>';return}
 /* 시군 위치(양식장 자료로 잡은 대략 위치) */
-var SGG={"경북 영덕군":[36.545,129.44],"경남 고성군":[34.907,128.262],"전남 여수시":[34.69,127.637],"전남 완도군":[34.304,126.758],"경남 거제시":[34.936,128.571],"경기 안산시":[37.171,126.543],"경남 남해군":[34.86,127.949],"경남 통영시":[34.838,128.344],"경북 울릉군":[37.514,130.901],"충남 태안군":[36.68,126.285],"충남 홍성군":[36.54,126.444],"경기 화성시":[37.098,126.595],"제주 제주시":[33.5,126.315],"전남 신안군":[34.743,126.1],"전남 진도군":[34.371,126.201],"경북 경주시":[35.795,129.511],"충남 보령시":[36.362,126.403],"인천 중구":[37.385,126.389],"제주 서귀포시":[33.27,126.723],"강원 양양군":[38.076,128.704],"경남 창원시":[35.083,128.563],"경기 김포시":[37.613,126.556],"전남 고흥군":[34.504,127.246],"강원 고성군":[38.353,128.527],"경북 울진군":[36.906,129.445],"경북 포항시":[35.955,129.533],"부산 강서구":[35.031,128.88],"부산 기장군":[35.267,129.258],"인천 옹진군":[37.238,126.307],"전남 해남군":[34.417,126.476],"전남 강진군":[34.514,126.782],"전남 목포시":[34.786,126.304],"전남 순천시":[34.832,127.491],"전남 무안군":[35.051,126.338],"전남 보성군":[34.687,127.179],"전남 영광군":[35.196,126.32],"전남 함평군":[35.103,126.422],"전남 장흥군":[34.557,127.016],"전북 고창군":[35.565,126.575],"전북 군산시":[35.862,126.418],"전북 부안군":[35.592,126.357],"충남 당진시":[37.04,126.463],"강원 강릉시":[37.805,128.946],"강원 속초시":[38.22,128.614],"강원 삼척시":[37.314,129.297],"강원 동해시":[37.557,129.13],"경남 하동군":[34.961,127.911],"경남 사천시":[34.955,127.979],"울산 북구":[35.621,129.458],"부산 해운대구":[35.166,129.206],"울산 울주군":[35.351,129.358],"부산 사하구":[35.024,128.946],"부산 서구":[35.067,129.023],"인천 강화군":[37.657,126.389],"충남 서산시":[36.908,126.357],"충남 서천군":[36.102,126.563],"울산 동구":[35.56,129.46],"부산 영도구":[35.066,129.061],"부산 남구":[35.11,129.1],"부산 수영구":[35.15,129.12],"부산 중구":[35.1,129.03],"부산 동구":[35.13,129.05],"부산 사상구":[35.15,128.98],"인천 연수구":[37.4,126.65],"인천 서구":[37.55,126.6],"인천 동구":[37.48,126.63],"경기 평택시":[36.97,126.83],"경기 시흥시":[37.35,126.72],"충남 아산시":[36.88,126.9],"전북 김제시":[35.8,126.7],"전남 광양시":[34.92,127.7],"전남 영암군":[34.75,126.45],"경남 김해시":[35.12,128.85],"경남 마산":[35.18,128.57],"인천 영종구":[37.49,126.49]};
+var SGG={"경북 영덕군":[36.535,129.462],"경남 고성군":[34.884,128.245],"전남 여수시":[34.708,127.645],"전남 완도군":[34.297,126.787],"경남 거제시":[34.936,128.571],"경기 안산시":[37.171,126.543],"경남 남해군":[34.86,127.949],"경남 통영시":[34.837,128.367],"경북 울릉군":[37.537,130.93],"충남 태안군":[36.65,126.271],"충남 홍성군":[36.54,126.444],"경기 화성시":[37.098,126.595],"제주 제주시":[33.5,126.315],"전남 신안군":[34.76,126.059],"전남 진도군":[34.351,126.217],"경북 경주시":[35.795,129.511],"충남 보령시":[36.346,126.391],"인천 중구":[37.385,126.389],"제주 서귀포시":[33.252,126.728],"강원 양양군":[38.076,128.704],"경남 창원시":[35.094,128.542],"경기 김포시":[37.6,126.48],"전남 고흥군":[34.504,127.246],"강원 고성군":[38.353,128.527],"경북 울진군":[36.906,129.445],"경북 포항시":[35.936,129.561],"부산 강서구":[35.031,128.88],"부산 기장군":[35.255,129.271],"인천 옹진군":[37.238,126.307],"전남 해남군":[34.417,126.476],"전남 강진군":[34.519,126.763],"전남 목포시":[34.803,126.316],"전남 순천시":[34.832,127.491],"전남 무안군":[35.051,126.338],"전남 보성군":[34.668,127.184],"전남 영광군":[35.196,126.32],"전남 함평군":[35.083,126.416],"전남 장흥군":[34.557,127.016],"전북 고창군":[35.565,126.575],"전북 군산시":[35.883,126.421],"전북 부안군":[35.592,126.357],"충남 당진시":[37.057,126.528],"강원 강릉시":[37.805,128.946],"강원 속초시":[38.22,128.614],"강원 삼척시":[37.335,129.305],"강원 동해시":[37.557,129.13],"경남 하동군":[34.961,127.911],"경남 사천시":[34.955,127.979],"울산 북구":[35.634,129.472],"부산 해운대구":[35.166,129.206],"울산 울주군":[35.33,129.36],"부산 사하구":[35.024,128.946],"부산 서구":[35.066,129.046],"인천 강화군":[37.657,126.389],"충남 서산시":[36.908,126.357],"충남 서천군":[36.102,126.563],"울산 동구":[35.546,129.479],"부산 영도구":[35.045,129.061],"부산 남구":[35.102,129.07],"부산 수영구":[35.136,129.137],"부산 중구":[35.071,129.032],"부산 동구":[35.105,129.067],"부산 사상구":[35.084,128.944],"인천 연수구":[37.481,126.594],"인천 서구":[37.593,126.584],"인천 동구":[37.47,126.58],"경기 평택시":[36.957,126.812],"경기 시흥시":[37.33,126.67],"충남 아산시":[36.913,126.897],"전북 김제시":[35.83,126.58],"전남 광양시":[34.909,127.719],"전남 영암군":[34.75,126.36],"경남 김해시":[35.038,128.812],"경남 마산":[35.12,128.6],"인천 영종구":[37.527,126.475]};
 /* 특보 해역 대략 위치 */
 var ZONE={'인천·경기 앞바다':[37.25,126.25],'충남 서해 앞바다':[36.45,126.1],'전북 서해 앞바다':[35.72,126.3],'전남 서해 앞바다':[34.95,125.95],'전남 남해 앞바다':[34.38,127.15],'경남 남해 앞바다':[34.72,128.35],'부산·울산 앞바다':[35.3,129.42],'경북 동해 앞바다':[36.3,129.6],'강원 동해 앞바다':[37.75,129.05],'제주 앞바다':[33.15,126.55]};
 var LV={'예비주의보':'#F2C94C','주의보':'#FF9A4A','경보':'#FF6B70'},LVN={'예비주의보':1,'주의보':2,'경보':3};
-var SPC={'노무라입깃해파리':'#FF7A45','보름달물해파리':'#5AB0FF','두빛보름달해파리':'#C17BFF','유령해파리류':'#3DD6D0','커튼원양해파리':'#F2C94C','야광원양해파리':'#FF6BB5','푸른우산관해파리':'#6E8BFF','기수식용해파리':'#A0D468','평면해파리':'#E0A96D'},spc=function(n){return SPC[n]||'#B0B8C1'};
-var short=function(n){return n.replace(/해파리(류)?$/,'')};
+var SPC={'노무라입깃해파리':'#FF7A45','보름달물해파리':'#5AB0FF','두빛보름달해파리':'#C17BFF','유령해파리류':'#3DD6D0','커튼원양해파리':'#F2C94C','야광원양해파리':'#FF6BB5','푸른우산관해파리':'#6E8BFF','기수식용해파리':'#A0D468','평면해파리':'#E0A96D','무희나선꼬리해파리':'#FFB4A2'},spc=function(n){return SPC[n]||'#B0B8C1'};
+var SHORT={'무희나선꼬리해파리':'무희나선'},short=function(n){return SHORT[n]||n.replace(/해파리(류)?$/,'')};
+var FIX=['노무라입깃해파리','보름달물해파리','두빛보름달해파리','커튼원양해파리','야광원양해파리','기수식용해파리','평면해파리','푸른우산관해파리','무희나선꼬리해파리'];W.forEach(function(w){(w.species||[]).forEach(function(s){if(FIX.indexOf(s.name)<0)FIX.push(s.name)})});
+var TOXK=function(t){return/강|맹/.test(t||'')};
 var md=function(d){var p=d.split('-');return+p[1]+'.'+ +p[2]+'.'},dot=function(d){var p=d.split('-');return p[0]+'. '+ +p[1]+'. '+ +p[2]+'.'};
 var period=function(w){var p=(w.period||'').replace(/\.$/,'').split('~');if(p.length<2)return md(w.date);var a=p[0].split('.');return+a[1]+'.'+ +a[2]+'.~'+p[1].replace(/^\d{4}\./,'').replace(/^0/,'').replace(/\.0/,'.')};
 var wlab=function(w){return w.date.slice(0,4)+'년 '+(w.no?w.no+'회차':md(w.date)+' 보고')};
@@ -3264,23 +3277,23 @@ function sites(w){var o={};(w.species||[]).forEach(function(s){if(sp&&s.name!=sp
 function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.length-1;$('range').disabled=$('play').disabled=W.length<2;$('prev').disabled=at<=0;$('next').disabled=at>=W.length-1;
  $('day').innerHTML=esc(wlab(w))+' <small style="font-weight:400;color:#9e9e9e">'+esc(period(w))+'</small>';
  if(!$('wl').hidden)wlist();
- /* 종류 고르기 */
+ /* 종류 고르기: 종류는 늘 같은 자리, 이 주에 나온 종류만 밝게 */
  var names=(w.species||[]).map(function(s){return s.name});if(sp&&names.indexOf(sp)<0)sp='';
- $('sp').innerHTML=(names.length>1?'<button type="button" data-s="" aria-pressed="'+!sp+'">전체</button>':'')+names.map(function(n){return'<button type="button" data-s="'+esc(n)+'" aria-pressed="'+(sp==n||names.length==1)+'"><i style="background:'+spc(n)+'"></i>'+esc(short(n))+'</button>'}).join('');$('sp').hidden=!names.length;
+ $('sp').innerHTML='<button type="button" class="all" data-s="" aria-pressed="'+!sp+'">전체 <small>'+names.length+'종 출현</small></button>'+FIX.map(function(n){var on=names.indexOf(n)>=0,s=(w.species||[]).filter(function(x){return x.name==n})[0];return'<button type="button" data-s="'+esc(n)+'" class="'+(on?'on':'off')+'" aria-pressed="'+(sp==n)+'"'+(on?'':' disabled')+' title="'+esc(n)+(s&&s.tox?' ('+esc(s.tox)+')':'')+'"><i style="background:'+spc(n)+'"></i>'+esc(short(n))+'</button>'}).join('');
  /* 지도: 출현 시군 */
  siteL.clearLayers();var S=sites(w),miss=[];
  Object.keys(S).forEach(function(n){var p=SGG[n];if(!p){miss.push(n);return}var L2=S[n];
-  L2.forEach(function(x,i){var k=L2.length,ang=k>1?i/k*2*Math.PI:0,off=k>1?.045:0,ll=[p[0]+Math.sin(ang)*off,p[1]+Math.cos(ang)*off*1.25],hi=/고/.test(x.d);
-   L.circleMarker(ll,{pane:'site',radius:hi?9:6,color:hi?'#fff':spc(x.n),weight:hi?2:1,fillColor:spc(x.n),fillOpacity:hi?.95:.75})
-    .bindTooltip(esc(n),{direction:'top',offset:[0,-8]})
-    .bindPopup('<div class="pp"><b>'+esc(n)+'</b>'+L2.map(function(y){return'<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+spc(y.n)+';margin-right:6px"></i>'+esc(y.n)+'<small>'+esc(y.tox||'')+'</small></span><span>'+esc(y.d||'출현')+'</span></div>'}).join('')+'<div class="r"><span><small>'+esc(wlab(w))+' ('+esc(period(w))+')</small></span></div></div>').addTo(siteL)})});
+  var hiAny=L2.some(function(x){return/고/.test(x.d)});
+  L.marker(p,{pane:'site',icon:L.divIcon({className:'jfm',iconSize:null,html:'<span>'+L2.map(function(x){var hi=/고/.test(x.d);return'<i class="'+(hi?'h':'')+'" style="background:'+spc(x.n)+'"></i>'}).join('')+'</span>'}),title:n})
+   .bindTooltip(esc(n),{direction:'top',offset:[0,-10]})
+   .bindPopup('<div class="pp"><b>'+esc(n)+'</b>'+L2.map(function(y){return'<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+spc(y.n)+';margin-right:6px"></i>'+esc(y.n)+'<small>'+esc(y.tox||'')+'</small></span><span>'+esc(y.d||'출현')+'</span></div>'}).join('')+'<div class="r"><span><small>'+esc(wlab(w))+' ('+esc(period(w))+')</small></span></div></div>').addTo(siteL)});
  /* 지도: 특보 해역 */
  zoneL.clearLayers();var st=stateAt(w.date),act=Object.keys(st.s).sort(function(a,b){return LVN[st.s[b].lv]-LVN[st.s[a].lv]});
  if(showZ)act.forEach(function(a){var p=ZONE[a];if(!p)return;var c=LV[st.s[a].lv];L.circle(p,{pane:'zone',radius:28000,color:c,weight:1.5,dashArray:'5 5',fillColor:c,fillOpacity:.12,interactive:false}).addTo(zoneL);
   L.marker(p,{pane:'zl',interactive:false,keyboard:false,icon:L.divIcon({className:'jf-zone',iconSize:[0,0],html:'<span style="background:'+c+'">'+esc(a.replace(' 앞바다',''))+' '+esc(st.s[a].lv)+'</span>'})}).addTo(zoneL)});
  /* 범례 */
  var used={};Object.keys(S).forEach(function(n){S[n].forEach(function(x){used[x.n]=1})});
- $('lg').innerHTML=Object.keys(used).map(function(n){return'<div><i style="background:'+spc(n)+'"></i>'+esc(n)+'</div>'}).join('')+(Object.keys(used).length?'<div><i class="h" style="background:#777"></i>흰 테두리: 고밀도 출현</div>':'');
+ $('lg').innerHTML=FIX.filter(function(n){return used[n]}).map(function(n){return'<div><i style="background:'+spc(n)+'"></i>'+esc(n)+'</div>'}).join('')+(Object.keys(used).length?'<div><i class="h" style="background:#777"></i>흰 테두리: 고밀도 출현</div>':'');
  /* 원문 분포도 */
  $('img').hidden=w.id!==J.map_of;
  /* 왼쪽 */
