@@ -31,4 +31,4 @@ jobs:
           git add jelly_data.js jelly_cache.json
           [ -f jelly_map.jpg ] && git add jelly_map.jpg
           git commit -m "해파리 자료 시험 수집" || echo "바뀐 것 없음"
-          git push
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done
