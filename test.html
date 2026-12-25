@@ -2912,12 +2912,10 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 #jf-wl{max-height:340px;}
 #jf-sp{margin-top:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:3px;}
 #jf-sp button{height:30px;padding:0 6px;font-size:11.5px;text-align:left;display:flex;align-items:center;justify-content:flex-start;}
-#jf-sp button.all{grid-column:1/-1;justify-content:center;}
-#jf-sp button.all small{font-weight:400;color:inherit;opacity:.7;margin-left:4px;}
 #jf-sp button i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;flex-shrink:0;}
-#jf-sp button.on{color:#fff;background:#303030;}
-#jf-sp button.off{opacity:.32;cursor:default;font-weight:500;}
-#jf-sp button.off i{background:#777!important;}
+#jf-sp button{color:#d4d4d4;background:#262626;font-weight:600;}
+#jf-sp button.na{background:none;opacity:.32;cursor:default;font-weight:500;}
+#jf-sp button.na i{background:#777!important;}
 #jf-sp button[aria-pressed="true"]{background:#f1f1f1;color:#1b1b1b;}
 .v-body .wn{background:#262626;border:1px solid #ffffff1a;border-radius:12px;padding:12px 14px;margin-top:14px;}
 .v-body .wn>small{display:block;color:#9e9e9e;font-size:11.5px;}
@@ -2973,6 +2971,11 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .vpanel .jfm span{display:flex;gap:2px;padding:3px;border-radius:999px;background:#1b1b1bd0;border:1px solid #ffffff30;transform:translate(-50%,-50%);width:max-content;box-shadow:0 1px 6px #0009;cursor:pointer;}
 .vpanel .jfm i{display:block;width:10px;height:10px;border-radius:50%;}
 .vpanel .jfm i.h{width:12px;height:12px;margin:-1px 0;box-shadow:0 0 0 2px #fff;}
+
+.v-body .wn .pic,.v-body .fl .pic{display:inline-block;margin-top:4px;padding:2px 9px;border:1px solid #ffffff30!important;border-radius:999px;font-size:11px;color:#d4d4d4;}
+.v-body .fl .pic{margin-left:6px;margin-top:0;}
+.v-body .wn .pic:hover,.v-body .fl .pic:hover{background:#3a3a3a;color:#fff;}
+.jf-picbox .cap{color:#d4d4d4;font-size:12.5px;margin:14px 0 0;}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
@@ -3268,18 +3271,21 @@ var fr=L.canvas({pane:'farm',padding:.3}),farms=null;
 $('farm').onclick=function(){if(!farms)farms=mkFarms(map,'farm',fr);if(!farms)return;var on=!map.hasLayer(farms);if(on)farms.addTo(map);else map.removeLayer(farms);this.setAttribute('aria-pressed',on)};
 var showZ=true;$('wrn').onclick=function(){showZ=!showZ;this.setAttribute('aria-pressed',showZ);draw()};
 var siteL=L.layerGroup().addTo(map),zoneL=L.layerGroup().addTo(map);
-var at=W.length-1,sp='',playing=false,raf=0;
+var at=W.length-1,off={},playing=false,raf=0;
 /* 그 주 보고일 기준 특보 상태 */
-function stateAt(d){var s={},last=null;F.forEach(function(f){if(f.date>d)return;last=f;(f.ev||[]).forEach(function(e){if(e[0]=='해제')delete s[e[1]];else s[e[1]]={lv:e[0],sp:e[2],since:f.date}})});return{s:s,last:last}}
+function stateAt(d){var s={},last=null;F.forEach(function(f){if(f.date>d)return;last=f;(f.ev||[]).forEach(function(e){if(e[0]=='해제')delete s[e[1]];else s[e[1]]={lv:e[0],sp:e[2],since:f.date,f:f}})});return{s:s,last:last}}
+var aprov=function(a){return/부산|울산/.test(a)?['부산','울산']:/인천|경기/.test(a)?['인천','경기']:[a.split(' ')[0]]};
+function zlab(a,f){var o=[];aprov(a).forEach(function(pv){var l=((f&&f.sgg)||{})[pv];if(!l)return;if(l.indexOf('*')>=0)o.push(pv+' 전역');else l.forEach(function(n){o.push(n.split(' ')[1])})});return o.join(', ')}
+function zsgg(a,f){var o=[];aprov(a).forEach(function(pv){((f&&f.sgg)||{})[pv]&&f.sgg[pv].forEach(function(n){if(n=='*')Object.keys(SGG).forEach(function(k){if(k.indexOf(pv+' ')==0&&o.indexOf(k)<0)o.push(k)});else if(SGG[n]&&o.indexOf(n)<0)o.push(n)})});return o}
 function spark(r){var v=r.slice().reverse().map(function(x){return x[1]==null?0:x[1]});if(v.length<2)return'';var mx=Math.max.apply(0,v)||1,w=64,h=24;var pts=v.map(function(y,i){return(i*(w-6)/(v.length-1)+3).toFixed(1)+','+(h-3-y/mx*(h-6)).toFixed(1)}).join(' ');return'<svg width="'+w+'" height="'+h+'" aria-hidden="true"><polyline points="'+pts+'" fill="none" stroke="#9e9e9e" stroke-width="1.6"/>'+pts.split(' ').map(function(p,i){var q=p.split(',');return'<circle cx="'+q[0]+'" cy="'+q[1]+'" r="'+(i==v.length-1?3:2)+'" fill="'+(i==v.length-1?'#fff':'#9e9e9e')+'"/>'}).join('')+'</svg>'}
 function heat(v,c){if(v==null)return'<span style="color:#525252">-</span>';var a=Math.min(1,v/60);return'<span style="background:'+c+Math.round(26+a*150).toString(16).padStart(2,'0')+';color:#fff">'+(v<10?v.toFixed(1):Math.round(v))+'</span>'}
-function sites(w){var o={};(w.species||[]).forEach(function(s){if(sp&&s.name!=sp)return;(s.sites||[]).forEach(function(g){(g.s||[]).forEach(function(n){(o[n]=o[n]||[]).push({n:s.name,d:g.d,tox:s.tox})})})});return o}
+function sites(w){var o={};(w.species||[]).forEach(function(s){if(off[s.name])return;(s.sites||[]).forEach(function(g){(g.s||[]).forEach(function(n){(o[n]=o[n]||[]).push({n:s.name,d:g.d,tox:s.tox})})})});return o}
 function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.length-1;$('range').disabled=$('play').disabled=W.length<2;$('prev').disabled=at<=0;$('next').disabled=at>=W.length-1;
  $('day').innerHTML=esc(wlab(w))+' <small style="font-weight:400;color:#9e9e9e">'+esc(period(w))+'</small>';
  if(!$('wl').hidden)wlist();
- /* 종류 고르기: 종류는 늘 같은 자리, 이 주에 나온 종류만 밝게 */
- var names=(w.species||[]).map(function(s){return s.name});if(sp&&names.indexOf(sp)<0)sp='';
- $('sp').innerHTML='<button type="button" class="all" data-s="" aria-pressed="'+!sp+'">전체 <small>'+names.length+'종 출현</small></button>'+FIX.map(function(n){var on=names.indexOf(n)>=0,s=(w.species||[]).filter(function(x){return x.name==n})[0];return'<button type="button" data-s="'+esc(n)+'" class="'+(on?'on':'off')+'" aria-pressed="'+(sp==n)+'"'+(on?'':' disabled')+' title="'+esc(n)+(s&&s.tox?' ('+esc(s.tox)+')':'')+'"><i style="background:'+spc(n)+'"></i>'+esc(short(n))+'</button>'}).join('');
+ /* 종류 켜고 끄기: 늘 같은 자리, 이 주에 나온 종류만 누를 수 있음 (흰색=켬, 검정=끔) */
+ var names=(w.species||[]).map(function(s){return s.name});
+ $('sp').innerHTML=FIX.map(function(n){var on=names.indexOf(n)>=0,s=(w.species||[]).filter(function(x){return x.name==n})[0];return'<button type="button" data-s="'+esc(n)+'" class="'+(on?'':'na')+'" aria-pressed="'+(on&&!off[n])+'"'+(on?'':' disabled')+' title="'+esc(n)+(s&&s.tox?' ('+esc(s.tox)+')':'')+(on?'':' - 이 주 출현 없음')+'"><i style="background:'+spc(n)+'"></i>'+esc(short(n))+'</button>'}).join('');
  /* 지도: 출현 시군 */
  siteL.clearLayers();var S=sites(w),miss=[];
  Object.keys(S).forEach(function(n){var p=SGG[n];if(!p){miss.push(n);return}var L2=S[n];
@@ -3289,21 +3295,21 @@ function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.len
    .bindPopup('<div class="pp"><b>'+esc(n)+'</b>'+L2.map(function(y){return'<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+spc(y.n)+';margin-right:6px"></i>'+esc(y.n)+'<small>'+esc(y.tox||'')+'</small></span><span>'+esc(y.d||'출현')+'</span></div>'}).join('')+'<div class="r"><span><small>'+esc(wlab(w))+' ('+esc(period(w))+')</small></span></div></div>').addTo(siteL)});
  /* 지도: 특보 해역 */
  zoneL.clearLayers();var st=stateAt(w.date),act=Object.keys(st.s).sort(function(a,b){return LVN[st.s[b].lv]-LVN[st.s[a].lv]});
- if(showZ)act.forEach(function(a){var p=ZONE[a];if(!p)return;var c=LV[st.s[a].lv];L.circle(p,{pane:'zone',radius:28000,color:c,weight:1.5,dashArray:'5 5',fillColor:c,fillOpacity:.12,interactive:false}).addTo(zoneL);
+ var ring=0;if(showZ)act.forEach(function(a){var p=ZONE[a];if(!p)return;var c=LV[st.s[a].lv];zsgg(a,st.s[a].f).forEach(function(n){ring++;L.circleMarker(SGG[n],{pane:'zone',radius:15,color:c,weight:2,dashArray:'4 3',fillColor:c,fillOpacity:.18,interactive:false}).addTo(zoneL)});
   L.marker(p,{pane:'zl',interactive:false,keyboard:false,icon:L.divIcon({className:'jf-zone',iconSize:[0,0],html:'<span style="background:'+c+'">'+esc(a.replace(' 앞바다',''))+' '+esc(st.s[a].lv)+'</span>'})}).addTo(zoneL)});
  /* 범례 */
  var used={};Object.keys(S).forEach(function(n){S[n].forEach(function(x){used[x.n]=1})});
- $('lg').innerHTML=FIX.filter(function(n){return used[n]}).map(function(n){return'<div><i style="background:'+spc(n)+'"></i>'+esc(n)+'</div>'}).join('')+(Object.keys(used).length?'<div><i class="h" style="background:#777"></i>흰 테두리: 고밀도 출현</div>':'');
+ $('lg').innerHTML=FIX.filter(function(n){return used[n]}).map(function(n){return'<div><i style="background:'+spc(n)+'"></i>'+esc(n)+'</div>'}).join('')+(Object.keys(used).length?'<div><i class="h" style="background:#777"></i>흰 테두리: 고밀도 출현</div>':'')+(ring?'<div><i style="background:none;border:2px dashed #FF9A4A;width:7px;height:7px"></i>점선 원: 특보 발표 시군</div>':'');
  /* 원문 분포도 */
  $('img').hidden=w.id!==J.map_of;
  /* 왼쪽 */
  var h='<div class="wn"><small>'+md(w.date)+' 기준 해파리 특보</small>';
- if(act.length){h+='<strong>'+act.length+'개 해역 발효 중</strong>'+act.map(function(a){var x=st.s[a];return'<div class="ar"><span>'+esc(a)+'<small>'+esc(x.sp||'')+(x.sp?', ':'')+md(x.since)+' 발표</small></span><em class="jf-lv" style="background:'+LV[x.lv]+'">'+esc(x.lv)+'</em></div>'}).join('')}
+ if(act.length){h+='<strong>'+act.length+'개 해역 발효 중</strong>'+act.map(function(a){var x=st.s[a];var zs=zsgg(a,x.f);return'<div class="ar"><span>'+esc(a)+'<small>'+esc(x.sp||'')+(x.sp?', ':'')+md(x.since)+' 발표'+(zs.length?' · '+esc(zlab(a,x.f)):'')+'</small>'+(x.f&&x.f.pics&&x.f.pics.length?'<button type="button" class="pic" data-fp="'+esc(x.f.id)+'">발표문 그림 '+x.f.pics.length+'장</button>':'')+'</span><em class="jf-lv" style="background:'+LV[x.lv]+'">'+esc(x.lv)+'</em></div>'}).join('')}
  else h+='<strong>발효 중인 특보 없음</strong>'+(st.last?'<small>마지막 발표: '+dot(st.last.date)+' '+esc(st.last.title.replace(/\(.*?\)\s*$/,''))+'</small>':'');
  h+='</div>';
- var SP=(w.species||[]).filter(function(s){return!sp||s.name==sp});
+ var SP=(w.species||[]).filter(function(s){return!off[s.name]});
  h+='<h2>주간 동향 <em class="ha" style="color:#9e9e9e">'+esc(period(w))+'</em></h2>';
- if(!SP.length)h+='<p class="v-empty">이 주에는 출현 기록이 없어요</p>';
+ if(!SP.length)h+='<p class="v-empty">'+((w.species||[]).length?'켜 둔 종류가 없어요':'이 주에는 출현 기록이 없어요')+'</p>';
  SP.forEach(function(s){var r=s.rate||[],v0=r[0]&&r[0][1],v1=r[1]&&r[1][1],d=v0!=null&&v1!=null?v0-v1:null;
   h+='<div class="spc"><div class="t"><i style="background:'+spc(s.name)+'"></i><b>'+esc(s.name)+'</b>'+(s.tox?'<span class="tx'+(/강|맹/.test(s.tox)?' k':'')+'">'+esc(s.tox)+'</span>':'')+'</div>'
   +'<div class="rt"><strong>'+(v0==null?'-':v0+'%')+'</strong><small>출현율'+(d!=null&&Math.abs(d)>=.05?'<br>전주보다 <span class="'+(d>0?'up':'dn')+'">'+(d>0?'▲':'▼')+Math.abs(d).toFixed(1)+'</span>':'')+'</small>'+spark(r)+'</div>'
@@ -3316,15 +3322,15 @@ function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.len
  if(w.act)h+='<details><summary><span>조치사항</span></summary><p class="txt">'+esc(w.act)+'</p></details>';
  if(w.web)h+='<details><summary><span>해파리 웹 신고<em>'+w.web.n+'건</em></span></summary><p class="txt">'+esc(w.web.p)+' 동안 '+w.web.n+'건</p></details>';
  var fy=F.filter(function(f){return f.date.slice(0,4)==w.date.slice(0,4)});
- if(fy.length)h+='<details><summary><span>'+w.date.slice(0,4)+'년 특보 발표<em>'+fy.length+'건</em></span></summary>'+fy.slice().reverse().map(function(f){return'<div class="fl'+(st.last&&f.id==st.last.id?' cur':'')+'"><small>'+md(f.date)+'</small><span>'+(f.file?'<a target="_blank" rel="noopener" href="'+esc(f.file)+'">'+esc(f.title)+'</a>':esc(f.title))+'</span></div>'}).join('')+'</details>';
+ if(fy.length)h+='<details><summary><span>'+w.date.slice(0,4)+'년 특보 발표<em>'+fy.length+'건</em></span></summary>'+fy.slice().reverse().map(function(f){return'<div class="fl'+(st.last&&f.id==st.last.id?' cur':'')+'"><small>'+md(f.date)+'</small><span>'+(f.file?'<a target="_blank" rel="noopener" href="'+esc(f.file)+'">'+esc(f.title)+'</a>':esc(f.title))+(f.pics&&f.pics.length?'<button type="button" class="pic" data-fp="'+esc(f.id)+'">그림 '+f.pics.length+'장</button>':'')+'</span></div>'}).join('')+'</details>';
  if(miss.length)h+='<p class="cap" style="margin-top:12px">지도에 못 찍은 곳: '+esc(miss.join(', '))+'</p>';
  if(w.pdf)h+='<a class="lnk" target="_blank" rel="noopener" href="'+esc(w.pdf)+'">주간보고 원문(PDF) 열기</a>';
  $('body').innerHTML=h}
 function wlist(){$('wl').innerHTML=W.slice().reverse().map(function(w){var i=W.indexOf(w);return'<button type="button" data-i="'+i+'" aria-pressed="'+(i==at)+'"><span>'+esc(wlab(w))+'<small>'+esc(period(w))+'</small></span><u>'+(w.species||[]).map(function(s){return'<i style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-left:3px;background:'+spc(s.name)+'"></i>'}).join('')+'</u></button>'}).join('');var c=$('wl').querySelector('[aria-pressed="true"]');if(c)c.scrollIntoView({block:'nearest'})}
 $('day').onclick=function(){var o=$('wl').hidden;$('wl').hidden=!o;this.setAttribute('aria-expanded',o);if(o){stop();wlist()}};
 $('wl').onclick=function(e){var b=e.target.closest('[data-i]');if(!b)return;at=+b.getAttribute('data-i');$('wl').hidden=true;$('day').setAttribute('aria-expanded',false);draw();$('day').focus()};
-$('sp').onclick=function(e){var b=e.target.closest('[data-s]');if(!b)return;sp=b.getAttribute('data-s');draw()};
-$('body').addEventListener('click',function(e){var b=e.target.closest('[data-go]');if(!b)return;var p=SGG[b.getAttribute('data-go')];if(!p)return;stop();
+$('sp').onclick=function(e){var b=e.target.closest('[data-s]');if(!b||b.disabled)return;var n=b.getAttribute('data-s');if(off[n])delete off[n];else off[n]=1;draw()};
+$('body').addEventListener('click',function(e){var q=e.target.closest('[data-fp]');if(q){var f=F.filter(function(x){return x.id==q.getAttribute('data-fp')})[0];if(f)gallery(f,q);return}var b=e.target.closest('[data-go]');if(!b)return;var p=SGG[b.getAttribute('data-go')];if(!p)return;stop();
  if(mobile.matches&&!document.body.classList.contains('side-closed'))document.getElementById('side-btn').click();
  setTimeout(function(){map.setView(p,10)},mobile.matches?260:0)});
 function stop(){if(!playing)return;playing=false;cancelAnimationFrame(raf);$('play').classList.remove('on');$('play').setAttribute('aria-label','재생')}
@@ -3334,8 +3340,9 @@ $('prev').onclick=function(){stop();at--;draw()};$('next').onclick=function(){st
 $('range').oninput=function(){var v=this.value;stop();var k=Math.round(+v);if(k!=at){at=k;draw();this.value=v}};$('range').onchange=function(){if(!playing){at=Math.round(+this.value);draw()}};
 $('range').onkeydown=function(e){var d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];if(!d)return;e.preventDefault();stop();at=Math.max(0,Math.min(W.length-1,at+d));draw()};
 /* 원문 분포도 창 */
-$('img').onclick=function(){var w=W[at],box=$('pic').firstChild;box.innerHTML='<div class="top"><h2>원문 분포도</h2><button type="button" class="x" aria-label="닫기">×</button></div><img src="jelly_map.jpg?v='+encodeURIComponent(J.map_of)+'" alt="'+esc(wlab(w))+' 해파리 분포도"><p>국립수산과학원 해파리 모니터링 주간보고 '+esc(wlab(w))+' 붙임 1 (원문 그대로)</p>';$('pic').hidden=false;box.focus();box.querySelector('.x').onclick=closePic};
-function closePic(){$('pic').hidden=true;$('img').focus()}
+$('img').onclick=function(){picBack=null;var w=W[at],box=$('pic').firstChild;box.innerHTML='<div class="top"><h2>원문 분포도</h2><button type="button" class="x" aria-label="닫기">×</button></div><img src="jelly_map.jpg?v='+encodeURIComponent(J.map_of)+'" alt="'+esc(wlab(w))+' 해파리 분포도"><p>국립수산과학원 해파리 모니터링 주간보고 '+esc(wlab(w))+' 붙임 1 (원문 그대로)</p>';$('pic').hidden=false;box.focus();box.querySelector('.x').onclick=closePic};
+var picBack=null;function gallery(f,from){picBack=from;var box=$('pic').firstChild;box.innerHTML='<div class="top"><h2>'+esc(f.title)+'</h2><button type="button" class="x" aria-label="닫기">×</button></div>'+f.pics.map(function(p){return'<p class="cap">'+esc(p.cap.replace(/^[<\s]+|[>)\s]+$/g,''))+'</p><img loading="lazy" src="'+esc(p.f)+'" alt="'+esc(p.cap)+'">'}).join('')+'<p>국립수산과학원 해파리 특보 발표문 '+dot(f.date)+' (원문 그대로)'+(f.file?' · <a href="'+esc(f.file)+'" target="_blank" rel="noopener" style="color:#8fc4ff">PDF 열기</a>':'')+'</p>';$('pic').hidden=false;box.scrollTop=0;box.focus();box.querySelector('.x').onclick=closePic}
+function closePic(){$('pic').hidden=true;var t=picBack||$('img');picBack=null;if(t&&document.body.contains(t))t.focus()}
 $('pic').onclick=function(e){if(e.target==$('pic'))closePic()};
 document.addEventListener('keydown',function(e){if(V.cur!=='jelly'||e.key!='Escape')return;if(!$('pic').hidden)closePic();else if(!$('wl').hidden){$('wl').hidden=true;$('day').setAttribute('aria-expanded',false)}});
 $('up').textContent='자료 기준 '+J.up+' · 국립수산과학원 해파리 모니터링 주간보고';
