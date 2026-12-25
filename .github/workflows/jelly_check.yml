@@ -1,0 +1,24 @@
+# 해파리 위치 자료 확인용 (임시, 손으로 실행)
+name: 해파리 위치 자료 확인
+on:
+  workflow_dispatch:
+jobs:
+  chk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests pdfplumber
+      - env:
+          NIFS_API_KEY: ${{ secrets.NIFS_API_KEY }}
+        run: python jelly_check.py
+      - run: |
+          git config user.name "jelly-bot"; git config user.email "jelly-bot@users.noreply.github.com"
+          git add jelly_check
+          git commit -m "해파리 위치 자료 확인 (임시)" || true
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done
