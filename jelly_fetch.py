@@ -15,8 +15,11 @@ KEY = os.environ.get("NIFS_API_KEY", "").strip()
 BASE = "https://www.nifs.go.kr/OpenAPI_json"
 UA = {"User-Agent": "Mozilla/5.0 (compatible; suon-dashboard)"}
 CACHE = "jelly_cache.json"
-PARSER_VER = 3              # 읽는 방식을 바꾸면 올림 (보관본을 다시 읽음)
+PARSER_VER = 4              # 읽는 방식을 바꾸면 올림 (보관본을 다시 읽음)
 DAYS = 400                  # 최근 며칠 치 목록을 볼지
+PROV = {"부산광역시": "부산", "울산광역시": "울산", "인천광역시": "인천", "전남광주특별시": "전남", "전남광주": "전남", "전라남도": "전남",
+        "전라북도": "전북", "전북특별자치도": "전북", "경상남도": "경남", "경상북도": "경북", "강원특별자치도": "강원", "강원도": "강원",
+        "제주특별자치도": "제주", "충청남도": "충남", "경기도": "경기"}
 REGIONS = ["인천", "경기", "충남", "전북", "전남", "경남", "부산", "울산", "경북", "강원", "제주"]
 
 
@@ -122,6 +125,14 @@ def num(s):
     return float(m.group()) if m else None
 
 
+def site_name(s):
+    s = re.sub(r"\s+", " ", s).strip()
+    for a, b in PROV.items():
+        if s.startswith(a + " "):
+            return b + s[len(a):]
+    return s
+
+
 def parse_weekly(texts, tables):
     """texts: 쪽별 글자, tables: 쪽별 표 목록 (pdfplumber)"""
     full = "\n".join(texts)
@@ -131,20 +142,33 @@ def parse_weekly(texts, tables):
     # 요약 (◇ 대량출현해파리 / ◇ 독성해파리)
     summ = []
     p1 = texts[0] if texts else ""
-    for mm in re.finditer(r"◇\s*([^\n]+)\n((?:[ \t]*-[^\n]*(?:\n|$))+)", p1):
-        summ.append({"h": mm.group(1).strip(), "t": [x.strip().lstrip("-").strip() for x in mm.group(2).strip().split("\n") if x.strip()]})
+    cur = None
+    for ln in p1.split("\n"):
+        t = ln.strip()
+        if t.startswith("◇"):
+            cur = {"h": t.lstrip("◇ ").strip(), "t": []}; summ.append(cur)
+        elif cur is not None and (t.startswith("■") or t.startswith("종류")):
+            cur = None
+        elif cur is not None and t.startswith("-"):
+            cur["t"].append(t.lstrip("- ").strip())
+        elif cur is not None and t and cur["t"] and cur["t"][-1].rstrip().endswith(("/", ",", "·")):
+            cur["t"][-1] = cur["t"][-1].rstrip() + " " + t
     r["summary"] = summ
     # 종류별 표
     sp = []
+    hdr = None
     for pg in tables[:3]:
         for tb in pg:
-            hdr = None
+            if tb and len(tb[0]) != len(hdr or []) and not any("종류" in str(c or "") for r in tb[:3] for c in r):
+                hdr_ok = False
+            else:
+                hdr_ok = True
             for row in tb:
                 cells = [re.sub(r"\s+", "", str(c or "")) for c in row]
                 if "종류" in cells and any("출현율" in c or "출현률" in c for c in cells):
                     hdr = cells
                     continue
-                if hdr is None or not row or not row[0]:
+                if hdr is None or not hdr_ok or not row or not row[0]:
                     continue
                 def g(key):
                     j = next((j for j, c in enumerate(hdr) if key in c), None)
@@ -163,14 +187,17 @@ def parse_weekly(texts, tables):
                     elif ln.startswith("-"):
                         if cur is None:
                             cur = {"d": "", "s": []}; sites.append(cur)
-                        cur["s"].extend([x.strip() for x in re.split(r"[,，]", ln.lstrip("- ")) if x.strip()])
-                    elif ln and cur is not None and cur["s"]:
-                        cur["s"][-1] += " " + ln
+                        cur["s"].extend([site_name(x) for x in re.split(r"[,，]", ln.lstrip("- ")) if x.strip()])
+                    elif ln and cur is not None and cur["s"] and not re.search(r"(시|군|구)$", cur["s"][-1]):
+                        cur["s"][-1] = site_name(cur["s"][-1] + " " + ln)
                 rc = g("출현율") or g("출현률")
                 rate = []
                 for mm in re.finditer(r"(\d+(?:\.\d+)?\s*%\s*미만|\d+(?:\.\d+)?\s*%|-)\s*\((\d{1,2}/\d{1,2})\)", rc):
                     v = mm.group(1)
                     rate.append([mm.group(2), 0.0 if "미만" in v else (None if v == "-" else float(re.sub(r"[^\d.]", "", v)))])
+                if any(x["name"] == name for x in sp):
+                    continue
+                sites = [x for x in sites if x["s"]]
                 sp.append({"name": name, "tox": re.sub(r"\s+", "", g("독성")), "seas": seas, "sites": sites, "rate": rate})
     r["species"] = sp
     # 웹 신고, 조치사항, 금후전망
