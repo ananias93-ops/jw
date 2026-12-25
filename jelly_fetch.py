@@ -17,7 +17,7 @@ UA = {"User-Agent": "Mozilla/5.0 (compatible; suon-dashboard)"}
 CACHE = "jelly_cache.json"
 PARSER_VER = 4              # 읽는 방식을 바꾸면 올림 (보관본을 다시 읽음)
 DAYS = 400                  # 최근 며칠 치 목록을 볼지
-PROV = {"부산광역시": "부산", "울산광역시": "울산", "인천광역시": "인천", "전남광주특별시": "전남", "전남광주": "전남", "전라남도": "전남",
+PROV = {"전남광주통합특별시": "전남", "전남광주특별시": "전남", "부산광역시": "부산", "울산광역시": "울산", "인천광역시": "인천", "전남광주특별시": "전남", "전남광주": "전남", "전라남도": "전남",
         "전라북도": "전북", "전북특별자치도": "전북", "경상남도": "경남", "경상북도": "경북", "강원특별자치도": "강원", "강원도": "강원",
         "제주특별자치도": "제주", "충청남도": "충남", "경기도": "경기"}
 REGIONS = ["인천", "경기", "충남", "전북", "전남", "경남", "부산", "울산", "경북", "강원", "제주"]
@@ -244,6 +244,60 @@ def read_pdf(url, want_map=False):
     return texts, tables, map_page is not None
 
 
+# ── 특보 발표문 PDF: 발표 시군 범위 + 그림 쪽 ──
+PROV_RE = "|".join(sorted(list(PROV) + ["경남", "전남", "전북", "경북", "충남", "강원", "제주", "부산", "울산", "인천", "경기"], key=len, reverse=True))
+
+
+def flash_sgg(text):
+    """'- 경상남도 고성군, 통영시' 같은 줄 → {'경남': ['경남 고성군', ...]} ('*' 는 그 시도 전체)"""
+    out = {}
+    head = text.split("출현량")[0]
+    for ln in head.split("\n"):
+        ln = ln.strip()
+        if not ln.startswith("-"):
+            continue
+        parts = re.split(r"(" + PROV_RE + r")", ln)
+        for i in range(1, len(parts), 2):
+            pv = PROV.get(parts[i], parts[i])
+            seg = parts[i + 1] if i + 1 < len(parts) else ""
+            seg = seg.split(":")[0]
+            names = re.findall(r"([가-힣]{1,4}(?:시|군|구))(?![가-힣])", seg)
+            lst = out.setdefault(pv, [])
+            if "포함" in seg or not names and "인근" not in seg and "일대" not in seg:
+                lst.append("*")
+            for n in names:
+                if n.endswith("특별시") or n.endswith("광역시"):
+                    continue
+                full = pv + " " + n
+                if full not in lst:
+                    lst.append(full)
+    return {k: v for k, v in out.items() if v}
+
+
+def read_flash_pdf(url, sid):
+    import pdfplumber
+    pdf = requests.get(url, headers=UA, timeout=90).content
+    os.makedirs("jelly_flash", exist_ok=True)
+    pics, texts = [], []
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        for i, pg in enumerate(doc.pages):
+            t = pg.extract_text() or ""
+            texts.append(t)
+            if i == 0 or not pg.images:
+                continue
+            if not (("해역" in t and ("발표" in t or "참고" in t)) or "출현" in t or "분포" in t):
+                continue
+            caps = re.findall(r"<([^<>\n]{3,40})>", t)
+            cap = caps[0] if caps else t.strip().split("\n")[0][:40]
+            if "참고" in t and "해역" in t:
+                cap = "특보 발표 해역 (광역해역)"
+            f = f"jelly_flash/{sid}_{i}.jpg"
+            pg.to_image(resolution=100).original.convert("RGB").save(f, "JPEG", quality=68, optimize=True)
+            pics.append({"f": f, "cap": cap.strip()})
+    body = "\n".join(texts[1:3]) if len(texts) > 1 else "\n".join(texts)
+    return {"sgg": flash_sgg(body), "pics": pics}
+
+
 def main():
     if not KEY:
         sys.exit("NIFS_API_KEY 가 없습니다. 저장소 Settings > Secrets 에 넣어 주세요.")
@@ -287,6 +341,11 @@ def main():
                     c["w"] = None
             cache[sid] = c
             time.sleep(0.4)
+        if not is_week and c.get("file") and c.get("fv") != 1:
+            try:
+                c.update(read_flash_pdf(c["file"], sid)); c["fv"] = 1
+            except Exception as e:
+                print("특보 PDF 읽기 실패:", title, type(e).__name__, e)
         if is_week:
             first_weekly = False
             m = re.search(r"(\d+)\s*(?:회차|호)", title)
@@ -294,6 +353,7 @@ def main():
                            "pdf": c.get("file", ""), **(c.get("w") or {})})
         else:
             flash.append({"id": sid, "title": title, "date": date, "file": c.get("file", ""),
+                          "sgg": c.get("sgg") or {}, "pics": c.get("pics") or [],
                           "ev": parse_flash(title, c.get("text", "")), "text": c.get("text", "")})
 
     # 특보 상태 (발표·해제를 날짜순으로 반영)
