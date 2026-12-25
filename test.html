@@ -590,8 +590,8 @@ body,body *{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}
     <button class="farm-toggle" id="farm-toggle" type="button" aria-label="양식장 표시" title="양식장 표시">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"></path><path d="M4 4l16 16M20 4L4 20M12 4v16M4 12h16"></path></svg>
     </button>
-    <button class="contour-toggle" id="contour-toggle" type="button" aria-label="수심 표시" title="수심 숫자 표시">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path><path d="M2 12c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path><path d="M2 18c3 0 3 3 6 3s3-3 6-3 3 3 6 3"></path></svg>
+    <button class="contour-toggle wrn-toggle" id="wrn-toggle" type="button" aria-label="특보 해역 표시" title="특보 해역 표시" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 2.6 20h18.8z"></path><path d="M12 9.6v4.8M12 17.1v.1"></path></svg>
     </button>
     <button class="special-toggle hi-only" id="special-toggle" type="button" aria-label="특이지점 표시" title="특이지점 표시 (3일 연속 28℃ 이상 / 인접 관측소와 5℃ 이상 차이)">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -603,6 +603,7 @@ body,body *{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}
       </svg>
     </button>
   </div>
+  <div class="wrn-lg" id="wrn-lg" aria-live="polite"></div>
   <div class="special-legend-hint hi-only" id="special-legend-hint">
     <div class="legend-row"><div class="legend-dot" style="background:#ff0000"></div> 3일 연속 28℃ 이상</div>
     <div class="legend-row"><div class="legend-dot" style="background:#0019F4"></div> 인접 관측소와 5℃↑ 차이</div>
@@ -3465,5 +3466,105 @@ var h0=(location.hash||'').slice(1);if(h0==='redtide'||h0==='hypoxia'||h0==='jel
 <script>(function(){var b=document.querySelector('.dl-btn');if(!b)return;
 if(/SuonApp/.test(navigator.userAgent)){b.removeAttribute('download');b.href='https://ananias93-ops.github.io/jw/?open=browser';b.title='이 화면을 크롬으로 열어요';
 b.innerHTML='<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></svg>크롬으로 열기</span><span class="tab-sub">화면이 안 보일 때</span>';}
-else{b.href='download/suon-test.apk';b.setAttribute('download','suon-test.apk');}})();</script></body>
+else{b.href='download/suon-test.apk';b.setAttribute('download','suon-test.apk');}})();</script>
+<style>
+.wrn-lg{position:absolute;bottom:22px;right:10px;z-index:1000;background:#262626;border:1px solid #ffffff1a;border-radius:12px;color:#fff;box-shadow:0 2px 8px #0003;padding:10px 13px;font-size:11.5px;line-height:1.45;display:none;min-width:150px}
+.wrn-lg.show{display:block}
+.wrn-lg .t{font-weight:700;font-size:12.5px;margin-bottom:2px}
+.wrn-lg .t sup{font-size:9px;font-weight:500;color:#9e9e9e;margin-left:2px}
+.wrn-lg .d{color:#9e9e9e;font-size:11px;margin-bottom:6px}
+.wrn-lg .r{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.wrn-lg .r b{margin-left:auto;padding-left:12px;font-weight:700}
+.wrn-lg .sw{width:12px;height:12px;border-radius:3px;flex-shrink:0}
+.wrn-lg .sw.none{background:rgba(158,158,158,.22);border:1px solid #cfcfcf}
+.wrn-lg .n{margin-top:6px;color:#9e9e9e;font-size:10.5px;white-space:normal;max-width:190px}
+.wrn-pop .h{font-weight:700;font-size:13px;margin-bottom:4px}
+.wrn-pop .s{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:700;margin-bottom:6px}
+.wrn-pop .x{color:#9e9e9e;font-size:11px;line-height:1.45}
+.wrn-tip{background:#262626!important;border:1px solid #ffffff1a!important;color:#fff!important;font-size:11px!important;padding:2px 7px!important;box-shadow:none!important}
+.wrn-tip::before{display:none!important}
+#map0 path.wrn-z:focus{outline:none}
+@media (max-width:760px){.wrn-lg{bottom:18px;right:7px;font-size:10.5px;padding:8px 10px}}
+</style>
+
+<script>
+(function(){
+  var COL={'예비특보':'#52b788','주의보':'#7ec8e3','경보':'#ff6b6b'};
+  var on=false, grp=null, loading=null;
+  // 해역별 현재 단계. 이력 자료가 연결되면 여기에 채워진다 (비어 있으면 미발표)
+  var STATE=window.WRN_STATE||{high:{},low:{}};
+  function el(id){return document.getElementById(id);}
+  function load(){
+    if(window.HOT_ZONES) return Promise.resolve();
+    if(!loading) loading=new Promise(function(ok,no){var s=document.createElement('script');s.src='hot_zones.js?v=4';s.onload=ok;s.onerror=function(){loading=null;no();};document.head.appendChild(s);});
+    return loading;
+  }
+  function tableRow(mode){
+    var key=mode==='low'?'저수온 위기경보 추이':'고수온 위기경보 추이', hs=document.querySelectorAll('h3');
+    for(var i=0;i<hs.length;i++){ if(hs[i].textContent.indexOf(key)<0) continue;
+      var box=hs[i].closest('.damage-box')||hs[i].parentNode.parentNode; var r=box&&box.querySelector('.row-current');
+      if(!r) return null; var td=r.querySelectorAll('td'); if(td.length<6) return null;
+      var n=function(x){return parseInt(td[x].textContent,10)||0;};
+      return {date:td[1].textContent.trim(),none:n(2),pre:n(3),adv:n(4),warn:n(5)};
+    }
+    return null;
+  }
+  function mode(){return (typeof tempMode!=='undefined'&&tempMode==='low')?'low':'high';}
+  function lvOf(name){var s=STATE[mode()]||{};return s[name]||'';}
+  function legend(){
+    var m=mode(), nm=m==='low'?'저수온':'고수온', r=tableRow(m), tot=Object.keys(window.HOT_ZONES||{}).length||35;
+    var c={'경보':0,'주의보':0,'예비특보':0}; Object.keys(window.HOT_ZONES||{}).forEach(function(z){var l=lvOf(z); if(c[l]!=null)c[l]++;});
+    var none=tot-c['경보']-c['주의보']-c['예비특보'];
+    var d=r?('2026년 '+r.date.replace(/\.?$/,'.')+' 기준'):('2026년 '+nm+' 특보 발표 없음');
+    var row=function(sw,t,v){return '<div class="r"><span class="sw'+(sw?'':' none')+'"'+(sw?' style="background:'+sw+'"':'')+'></span>'+t+'<b>'+v+'</b></div>';};
+    el('wrn-lg').innerHTML='<div class="t">'+nm+' 특보 해역<sup>참고</sup></div><div class="d">'+d+'</div>'+
+      row(COL['경보'],'경보',c['경보'])+row(COL['주의보'],'주의보',c['주의보'])+row(COL['예비특보'],'예비특보',c['예비특보'])+row('','미발표',none)+
+      '<div class="n">해역 경계는 발표문 해역도를 옮긴 참고용이에요.'+(m==='low'?' 저수온도 같은 경계로 보여요.':'')+'</div>';
+  }
+  function popup(name,z){
+    var lv=lvOf(name), c=lv?COL[lv]:'#5a5a5a';
+    return '<div class="wrn-pop"><div class="h">'+name+'</div><span class="s" style="background:'+c+';color:'+(lv?'#1b1b1b':'#fff')+'">'+(lv||'미발표')+'</span>'+
+      '<div class="x">2026년 해역별 발표·해제 이력은 자료가 연결되면 여기에 보여요.</div></div>';
+  }
+  function draw(){
+    var map=maps[0]; if(!map) return;
+    if(!map.getPane('wrnPane')){var p=map.createPane('wrnPane');p.style.zIndex=380;}
+    if(grp) map.removeLayer(grp);
+    grp=L.layerGroup();
+    var Z=window.HOT_ZONES, names=Object.keys(Z);
+    names.sort(function(a,b){return Z[a].b-Z[b].b;}); // 만은 위에
+    names.forEach(function(n){
+      var z=Z[n], lv=lvOf(n), c=lv?COL[lv]:'#bdbdbd';
+      var st=lv?{color:c,weight:z.b?1.3:0,opacity:.9,fillColor:c,fillOpacity:.38}:{color:'#cfcfcf',weight:z.b?1.3:0,opacity:.85,fillColor:'#9e9e9e',fillOpacity:z.b?.10:.06};
+      st.pane='wrnPane'; st.className='wrn-z'; st.bubblingMouseEvents=false;
+      var pg=L.polygon(z.p,st);
+      pg.bindTooltip(n,{sticky:true,className:'wrn-tip',direction:'top',offset:[0,-6]});
+      pg.bindPopup(popup(n,z),{className:'custom-popup',maxWidth:240});
+      pg.on('mouseover',function(){pg.setStyle({weight:1.6,color:lv?c:'#ffffff',opacity:.9,fillOpacity:(lv?.5:(z.b?.2:.16))});});
+      pg.on('mouseout',function(){pg.setStyle({weight:st.weight,color:st.color,opacity:st.opacity,fillOpacity:st.fillOpacity});});
+      grp.addLayer(pg);
+    });
+    (window.HOT_LINES||[]).forEach(function(ln){
+      grp.addLayer(L.polyline(ln,{pane:'wrnPane',color:'#d4d4d4',weight:1.4,opacity:.85,interactive:false}));
+    });
+    grp.addTo(map);
+  }
+  function set(v){
+    on=v; var b=el('wrn-toggle'); b.classList.toggle('active',v); b.setAttribute('aria-pressed',String(v));
+    el('wrn-lg').classList.toggle('show',v);
+    if(!v){ if(grp&&maps[0]) maps[0].removeLayer(grp); return; }
+    if(typeof specialModeActive!=='undefined'&&specialModeActive&&typeof setSpecialMode==='function') setSpecialMode(false);
+    el('wrn-lg').innerHTML='<div class="d" style="margin:0">해역 불러오는 중…</div>';
+    load().then(function(){ if(!on) return; draw(); legend(); }).catch(function(){ el('wrn-lg').innerHTML='<div class="d" style="margin:0">해역 자료를 못 불러왔어요</div>'; });
+  }
+  function bind(){
+    var b=el('wrn-toggle'); if(!b||b.dataset.bound) return; b.dataset.bound='1';
+    b.addEventListener('click',function(){set(!on);});
+    var sp=el('special-toggle'); if(sp) sp.addEventListener('click',function(){ if(on&&typeof specialModeActive!=='undefined'&&specialModeActive) set(false); });
+    if(typeof window.setTempMode==='function'){ var o=window.setTempMode; window.setTempMode=function(m){o(m); if(on&&window.HOT_ZONES){draw();legend();}}; }
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',bind); else bind();
+})();
+</script>
+</body>
 </html>
