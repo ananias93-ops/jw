@@ -2751,7 +2751,7 @@ if (host.querySelector('button')) old.style.display = 'none';
 <div class="vpanel" id="vp-jf">
  <div class="v-map" id="jf-map"></div>
  <div class="basemap-btn-group v-bm" aria-label="배경지도 선택"><button type="button" class="basemap-btn" data-mode="night">흑색지도</button><button type="button" class="basemap-btn" data-mode="white">백색지도</button><button type="button" class="basemap-btn" data-mode="satellite">영상지도</button></div>
- <div class="v-ov"><button type="button" id="jf-wrn" aria-pressed="true" title="특보 해역 (발표문 해역도를 옮긴 참고용 경계)">특보 해역<sup class="jf-ref">참고</sup></button><button type="button" id="jf-img" aria-pressed="false" hidden>원문 분포도</button><button type="button" id="jf-farm" aria-pressed="false">양식장</button></div>
+ <div class="v-ov"><button type="button" id="jf-wrn" aria-pressed="true" title="특보 해역 (발표문 해역도를 옮긴 참고용 경계)">특보 해역<sup class="jf-ref">참고</sup></button><button type="button" id="jf-farm" aria-pressed="false">양식장</button></div>
  <div class="jf-lg" id="jf-lg"></div>
 </div>
 <div class="v-hist" id="jf-pic" hidden><div class="box jf-picbox" role="dialog" aria-modal="true" aria-label="원문 분포도" tabindex="-1"></div></div>
@@ -2978,6 +2978,7 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .jf-picbox .cap{color:#d4d4d4;font-size:12.5px;margin:14px 0 0;}
 
 .v-ov .jf-ref{font-size:9px;font-weight:500;margin-left:2px;vertical-align:super;line-height:0;opacity:.75;}
+#jf-map .leaflet-interactive:focus,#jf-map path:focus,#jf-map .leaflet-marker-icon:focus{outline:none;}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
@@ -3303,8 +3304,6 @@ function draw(){var w=W[at];if(!playing)$('range').value=at;$('range').max=W.len
  /* 범례 */
  var used={};Object.keys(S).forEach(function(n){S[n].forEach(function(x){used[x.n]=1})});
  $('lg').innerHTML=FIX.filter(function(n){return used[n]}).map(function(n){return'<div><i style="background:'+spc(n)+'"></i>'+esc(n)+'</div>'}).join('')+(Object.keys(used).length?'<div><i class="h" style="background:#777"></i>흰 테두리: 고밀도 출현</div>':'')+(ring?'<div><i style="background:none;border:2px dashed #FF9A4A;width:7px;height:7px"></i>점선 원: 특보 발표 시군</div>':'');
- /* 원문 분포도 */
- $('img').hidden=w.id!==J.map_of;
  /* 왼쪽 */
  var h='<div class="wn"><small>'+md(w.date)+' 기준 해파리 특보</small>';
  if(act.length){h+='<strong>'+act.length+'개 해역 발효 중</strong>'+act.map(function(a){var x=st.s[a];var zs=zsgg(a,x.f);return'<div class="ar"><span>'+esc(a)+'<small>'+esc(x.sp||'')+(x.sp?', ':'')+md(x.since)+' 발표'+(zs.length?' · '+esc(zlab(a,x.f)):'')+'</small>'+(x.f&&x.f.pics&&x.f.pics.length?'<button type="button" class="pic" data-fp="'+esc(x.f.id)+'">발표문 그림 '+x.f.pics.length+'장</button>':'')+'</span><em class="jf-lv" style="background:'+LV[x.lv]+'">'+esc(x.lv)+'</em></div>'}).join('')}
@@ -3343,9 +3342,8 @@ $('prev').onclick=function(){stop();at--;draw()};$('next').onclick=function(){st
 $('range').oninput=function(){var v=this.value;stop();var k=Math.round(+v);if(k!=at){at=k;draw();this.value=v}};$('range').onchange=function(){if(!playing){at=Math.round(+this.value);draw()}};
 $('range').onkeydown=function(e){var d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];if(!d)return;e.preventDefault();stop();at=Math.max(0,Math.min(W.length-1,at+d));draw()};
 /* 원문 분포도 창 */
-$('img').onclick=function(){picBack=null;var w=W[at],box=$('pic').firstChild;box.innerHTML='<div class="top"><h2>원문 분포도</h2><button type="button" class="x" aria-label="닫기">×</button></div><img src="jelly_map.jpg?v='+encodeURIComponent(J.map_of)+'" alt="'+esc(wlab(w))+' 해파리 분포도"><p>국립수산과학원 해파리 모니터링 주간보고 '+esc(wlab(w))+' 붙임 1 (원문 그대로)</p>';$('pic').hidden=false;box.focus();box.querySelector('.x').onclick=closePic};
 var picBack=null;function gallery(f,from){picBack=from;var box=$('pic').firstChild;box.innerHTML='<div class="top"><h2>'+esc(f.title)+'</h2><button type="button" class="x" aria-label="닫기">×</button></div>'+f.pics.map(function(p){return'<p class="cap">'+esc(p.cap.replace(/^[<\s]+|[>)\s]+$/g,''))+'</p><img loading="lazy" src="'+esc(p.f)+'" alt="'+esc(p.cap)+'">'}).join('')+'<p>국립수산과학원 해파리 특보 발표문 '+dot(f.date)+' (원문 그대로)'+(f.file?' · <a href="'+esc(f.file)+'" target="_blank" rel="noopener" style="color:#8fc4ff">PDF 열기</a>':'')+'</p>';$('pic').hidden=false;box.scrollTop=0;box.focus();box.querySelector('.x').onclick=closePic}
-function closePic(){$('pic').hidden=true;var t=picBack||$('img');picBack=null;if(t&&document.body.contains(t))t.focus()}
+function closePic(){$('pic').hidden=true;var t=picBack;picBack=null;if(t&&document.body.contains(t))t.focus()}
 $('pic').onclick=function(e){if(e.target==$('pic'))closePic()};
 document.addEventListener('keydown',function(e){if(V.cur!=='jelly'||e.key!='Escape')return;if(!$('pic').hidden)closePic();else if(!$('wl').hidden){$('wl').hidden=true;$('day').setAttribute('aria-expanded',false)}});
 $('up').textContent='자료 기준 '+J.up+' · 국립수산과학원 해파리 모니터링 주간보고';
