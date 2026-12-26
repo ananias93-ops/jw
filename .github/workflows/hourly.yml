@@ -1,6 +1,8 @@
 # 수온 대시보드 매시간 자동 갱신
 # 매시 17분(한국 시간)에 water_temp_auto.py 를 실행해 index.html 과 stations.json 을 새로 올립니다.
 # 업로드에는 저장소 Secrets 의 GH_TOKEN(개인 토큰)을 씁니다. 그래야 GitHub Pages 가 새 화면을 다시 배포합니다.
+# 같은 실행에서 해파리 자료(jelly_fetch.py, 인증키는 Secrets 의 NIFS_API_KEY)도 받습니다.
+# 해파리 단계가 실패해도 수온 대시보드 갱신에는 영향이 없습니다.
 name: 수온 대시보드 매시간 갱신
 
 on:
@@ -18,16 +20,40 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: 필요한 프로그램 설치
-        run: pip install requests openpyxl
+        run: pip install requests openpyxl pdfplumber
 
       - name: 수온 수집 및 대시보드 업로드
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           TZ: Asia/Seoul
         run: python water_temp_auto.py
+
+      - name: 해파리 자료 받기
+        continue-on-error: true
+        env:
+          NIFS_API_KEY: ${{ secrets.NIFS_API_KEY }}
+          TZ: Asia/Seoul
+        run: python jelly_fetch.py
+
+      - name: 해파리 자료 올리기 (내용이 바뀐 때만)
+        continue-on-error: true
+        run: |
+          strip() { sed 's/"up":"[^"]*"//' ; }
+          if [ ! -f jelly_data.js ]; then echo "해파리 자료 없음"; exit 0; fi
+          if git cat-file -e HEAD:jelly_data.js 2>/dev/null && [ "$(git show HEAD:jelly_data.js | strip)" = "$(strip < jelly_data.js)" ] && [ -z "$(git status --porcelain jelly_flash)" ]; then
+            echo "해파리 자료 바뀐 것 없음"; exit 0
+          fi
+          git config user.name "jelly-bot"
+          git config user.email "jelly-bot@users.noreply.github.com"
+          git add jelly_data.js jelly_cache.json
+          [ -d jelly_flash ] && git add jelly_flash
+          git commit -q -m "해파리 자료 갱신 ($(date '+%Y-%m-%d %H:%M'))" || { echo "바뀐 것 없음"; exit 0; }
+          for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
