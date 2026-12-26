@@ -3359,7 +3359,7 @@ function hxBuoy(){var S=V.hypoxia;if(!S.map||S.hxb)return;S.hxb={on:true};var ma
    var b=bottom(s),c=b?hxbCol(b[2]):null;
    var mk=L.circleMarker([s.a,s.b],{pane:'hxb',radius:7,weight:c?1.5:1.8,color:c?'#1b1b1b':'#bdbdbd',fillColor:c||'#3a3a3a',fillOpacity:c?1:.85,bubblingMouseEvents:false});
    mk.bindTooltip(s.n+(b?' · '+b[2].toFixed(1)+' mg/L':''),{direction:'top',offset:[0,-6],className:'hxb-tip'});
-   var rows=(s.L||[]).map(function(l){var cc=hxbCol(l[2]);return '<tr><td>'+l[0]+'</td><td class="d">'+(l[1]||'')+'</td><td class="v"'+(cc?' style="color:'+cc+'"':'')+'>'+(l[2]!=null?l[2].toFixed(1)+' <small>mg/L</small>':'<span class="x">'+(l[3]||'자료 없음')+'</span>')+'</td></tr>'}).join('');
+   var rows=(s.L||[]).map(function(l){var cc=hxbCol(l[2]);return '<tr><td>'+l[0]+'</td><td class="d">'+(l[1]&&!/^0(\.0)?m$/.test(l[1])?l[1]:'')+'</td><td class="v"'+(cc?' style="color:'+cc+'"':'')+'>'+(l[2]!=null?l[2].toFixed(1)+' <small>mg/L</small>':'<span class="x">'+(l[3]||'자료 없음')+'</span>')+'</td></tr>'}).join('');
    mk.bindPopup('<div class="hxb-pop"><div class="h">'+s.n+' <span>('+s.c+')</span></div><div class="t">'+(s.t?fmt(s.t)+' 기준':'')+(s.off?' · 미운영 기간':'')+(s.err?' · 자료를 못 읽음':'')+'</div><table>'+rows+'</table><div class="s">용존산소 · 국립수산과학원 수온정보서비스</div></div>',{className:'custom-popup',maxWidth:230});
    g.addLayer(mk)});
   var row=function(c,t){return '<div class="r"><i style="background:'+c+'"></i>'+t+'</div>'};
