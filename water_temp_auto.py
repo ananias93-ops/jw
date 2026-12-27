@@ -4001,20 +4001,19 @@ function initDamageCharts() {{
   buildHistDamageChart('chartLow',  '저수온', '#2d7fd9', '#f4a261');
 }}
 </script>
-<script type="module">
-// Astryx 시험: '검색' 버튼. CDN 로딩에 실패하면 기존 버튼이 그대로 남습니다.
-import * as React from 'react';
-import {{createRoot}} from 'react-dom/client';
-import {{flushSync}} from 'react-dom';
-import {{Theme, Button}} from '@astryxdesign/core';
-import {{neutralTheme}} from '@astryxdesign/theme-neutral';
-const old = document.getElementById('farm-search-button');
-const host = document.createElement('span');
-old.after(host);
-flushSync(() => createRoot(host).render(
-  React.createElement(Theme, {{theme: neutralTheme, mode: 'dark'}},
+<script>
+// Astryx 시험: '검색' 버튼. 페이지가 다 뜬 뒤에 따로 불러와서, CDN이 느리거나 막혀도 화면이 멈추지 않습니다.
+addEventListener('load', () => setTimeout(() => {{
+ Promise.all([import('react'), import('react-dom/client'), import('react-dom'), import('@astryxdesign/core'), import('@astryxdesign/theme-neutral')])
+ .then(([React, {{createRoot}}, {{flushSync}}, {{Theme, Button}}, {{neutralTheme}}]) => {{
+  const old = document.getElementById('farm-search-button'); if (!old) return;
+  const host = document.createElement('span'); old.after(host);
+  flushSync(() => createRoot(host).render(
+   React.createElement(Theme, {{theme: neutralTheme, mode: 'dark'}},
     React.createElement(Button, {{variant: 'primary', size: 'sm', label: '검색', onClick: () => old.click()}}))));
-if (host.querySelector('button')) old.style.display = 'none';
+  if (host.querySelector('button')) old.style.display = 'none'; else host.remove();
+ }}).catch(() => {{}});
+}}, 300));
 </script>
 <script>
 (function(){{
