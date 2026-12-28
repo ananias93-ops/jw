@@ -814,7 +814,8 @@ VIEWS_HTML = r"""<!-- ── 적조 / 산소부족 물덩어리 / 해파리 화�
 <div class="vpanel" id="vp-hx">
  <div class="v-map" id="hx-map"></div>
  <div class="basemap-btn-group v-bm" aria-label="배경지도 선택"><button type="button" class="basemap-btn" data-mode="night">흑색지도</button><button type="button" class="basemap-btn" data-mode="white">백색지도</button><button type="button" class="basemap-btn" data-mode="satellite">영상지도</button></div>
- <div class="v-ov"><button type="button" id="hx-name" aria-pressed="false">정점 이름</button><button type="button" id="hx-fld" aria-pressed="true">분포도</button><button type="button" id="hx-farm" aria-pressed="false">양식장</button></div>
+ <div class="v-ov"><button type="button" id="hx-obs" aria-pressed="true" title="빈산소 실시간 관측소 18곳 (수온정보서비스)">실시간 관측</button><button type="button" id="hx-name" aria-pressed="false">정점 이름</button><button type="button" id="hx-fld" aria-pressed="true">분포도</button><button type="button" id="hx-farm" aria-pressed="false">양식장</button></div>
+ <div class="hxb-lg" id="hxb-lg" hidden></div>
 </div>
 <div class="vpanel" id="vp-jf">
  <div class="v-map" id="jf-map"></div>
@@ -1050,6 +1051,27 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .pp .zh{margin-top:8px;padding-top:6px;border-top:1px solid #ffffff1f;}
 .pp .zh>small{display:block;color:#9e9e9e;font-size:11px;margin-bottom:2px;}
 .pp .zh .r.fut{opacity:.45;}
+
+/* 빈산소 실시간 관측소 */
+.hxb-lg{position:absolute;right:10px;bottom:22px;z-index:1000;background:#262626;border:1px solid #ffffff1a;border-radius:10px;color:#d4d4d4;padding:8px 10px 6px;font-size:11px;line-height:1.45;width:124px;box-sizing:border-box;}
+.hxb-lg .t{font-weight:700;color:#fff;font-size:11.5px;margin-bottom:3px;white-space:nowrap}
+.hxb-lg .t span{font-weight:500;color:#9e9e9e;font-size:10px}
+.hxb-lg .r{display:flex;align-items:center;gap:6px;font-weight:600;white-space:nowrap}
+.hxb-lg .r i{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+.hxb-lg .f{margin-top:5px;padding-top:4px;border-top:1px solid #ffffff14;color:#9e9e9e;font-size:10.5px;white-space:normal}
+.hxb-pop .h{font-weight:700;font-size:13px}
+.hxb-pop .h span{font-weight:500;color:#9e9e9e;font-size:11px}
+.hxb-pop .t{color:#9e9e9e;font-size:11px;margin:2px 0 6px}
+.hxb-pop table{border-collapse:collapse;width:100%;font-size:12px}
+.hxb-pop td{padding:2px 0}
+.hxb-pop td.d{color:#9e9e9e;font-size:11px;padding:0 8px}
+.hxb-pop td.v{text-align:right;font-weight:700;white-space:nowrap}
+.hxb-pop td.v small{font-weight:500;font-size:10px;color:#9e9e9e}
+.hxb-pop td .x{font-weight:500;color:#9e9e9e;font-size:11px}
+.hxb-pop .s{margin-top:6px;color:#777;font-size:10px}
+.hxb-tip{background:#262626!important;border:1px solid #ffffff1a!important;color:#fff!important;font-size:11px!important;padding:2px 7px!important;box-shadow:none!important}
+.hxb-tip::before{display:none!important}
+@media (max-width:760px){.hxb-lg{right:7px;bottom:18px;width:118px;padding:7px 9px 5px}}
 </style>
 <script>
 /* ── 화면 전환: 고·저수온 / 적조 / 산소부족 물덩어리 / 해파리 ── */
@@ -1185,7 +1207,7 @@ $('up').textContent='자료 기준 '+UP+' · 국립수산과학원 적조정보�
 }
 
 /* ════════ 산소부족 물덩어리 ════════ */
-function startHX(){load('hypoxia_data.js',function(){return!!window.HX_DATA},function(){initHX();
+function startHX(){load('hypoxia_data.js',function(){return!!window.HX_DATA},function(){initHX();hxBuoy();
  load('hypoxia_png_1.js',function(){return!!(window.HX_PNG&&window.HX_PNG.__1)},function(){},function(){});
  load('hypoxia_png_2.js',function(){return!!(window.HX_PNG&&window.HX_PNG.__2)},function(){},function(){})},failMsg('hx-body'))}
 function initHX(){if(V.hypoxia.map)return;
@@ -1429,6 +1451,32 @@ draw();fitTo(map,[[33.1,125.6],[38.4,129.7]],{padding:[20,20]});
 
 /* 주소 끝에 #redtide / #hypoxia / #jelly 를 붙여 열면 그 화면으로 시작 (주소창에는 남기지 않음) */
 var h0=(location.hash||'').slice(1);if(h0==='redtide'||h0==='hypoxia'||h0==='jelly'){setView(h0,true);try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+/* ── 빈산소 실시간 관측소 18곳 (hx_buoy.js, 매시간 갱신) ── */
+function hxbCol(v){return v==null?null:v>10?'#9e9e9e':v>5?'#F2C94C':v>3?'#FF9A4A':'#FF5A5F'}
+function hxBuoy(){var S=V.hypoxia;if(!S.map||S.hxb)return;S.hxb={on:true};var map=S.map,btn=document.getElementById('hx-obs'),lg=document.getElementById('hxb-lg');
+ var src='hx_buoy.js?v='+Math.floor(Date.now()/600000);
+ load(src,function(){return!!window.HX_BUOY},draw,function(){if(btn)btn.title='관측 자료를 못 불러왔어요'});
+ function bottom(s){for(var i=s.L.length-1;i>=0;i--){if(s.L[i][2]!=null)return s.L[i]}return null}
+ function fmt(t){if(!t)return'';var m=t.match(/\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})/);return m?(+m[1])+'.'+(+m[2])+'. '+m[3]:t}
+ function draw(){var D=window.HX_BUOY;if(!D)return;
+  if(!map.getPane('hxb')){var p=map.createPane('hxb');p.style.zIndex=640}
+  var g=S.hxb.g=L.layerGroup(),latest='';
+  D.st.forEach(function(s){if(s.t&&s.t>latest)latest=s.t;
+   var b=bottom(s),c=b?hxbCol(b[2]):null;
+   var mk=L.circleMarker([s.a,s.b],{pane:'hxb',radius:4.2,weight:1.8,color:'#3182f6',fillColor:c||'#3a3a3a',fillOpacity:1,bubblingMouseEvents:false});   // 조사 정점(반지름 5)과 같은 크기, 파란 테두리로 구분
+   mk.bindTooltip(s.n+(b?' · '+b[2].toFixed(1)+' mg/L':''),{direction:'top',offset:[0,-6],className:'hxb-tip'});
+   var rows=(s.L||[]).map(function(l){var cc=hxbCol(l[2]);return '<tr><td>'+l[0]+'</td><td class="d">'+(l[1]&&!/^0(\.0)?m$/.test(l[1])?l[1]:'')+'</td><td class="v"'+(cc?' style="color:'+cc+'"':'')+'>'+(l[2]!=null?l[2].toFixed(1)+' <small>mg/L</small>':'<span class="x">'+(l[3]||'자료 없음')+'</span>')+'</td></tr>'}).join('');
+   mk.bindPopup('<div class="hxb-pop"><div class="h">'+s.n+' <span>('+s.c+')</span></div><div class="t">'+(s.t?fmt(s.t)+' 기준':'')+(s.off?' · 미운영 기간':'')+(s.err?' · 자료를 못 읽음':'')+'</div><table>'+rows+'</table><div class="s">용존산소 · 국립수산과학원 수온정보서비스</div></div>',{className:'custom-popup',maxWidth:230});
+   g.addLayer(mk)});
+  var row=function(c,t){return '<div class="r"><i style="background:'+c+';box-shadow:0 0 0 1.8px #3182f6 inset"></i>'+t+'</div>'};
+  lg.innerHTML='<div class="t">실시간 관측 <span>저층 mg/L</span></div>'+row('#9e9e9e','10 초과')+row('#F2C94C','5 ~ 10')+row('#FF9A4A','3 ~ 5')+row('#FF5A5F','3 이하')+
+   '<div class="f">'+(D.off?'미운영 기간'+(latest?' · 마지막 '+fmt(latest):''):(latest?fmt(latest)+' 기준':''))+'</div>';
+  set(S.hxb.on)}
+ function set(on){S.hxb.on=on;if(btn)btn.setAttribute('aria-pressed',on);var g=S.hxb.g;if(lg)lg.hidden=!on||!g;if(!g)return;if(on&&!map.hasLayer(g))g.addTo(map);else if(!on&&map.hasLayer(g))map.removeLayer(g)}
+ if(btn)btn.onclick=function(){set(!S.hxb.on)};
+ if(lg&&L.DomEvent){L.DomEvent.disableClickPropagation(lg);L.DomEvent.disableScrollPropagation(lg)}
+}
+
 })();
 </script>"""
 
