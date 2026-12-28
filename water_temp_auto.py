@@ -2627,9 +2627,10 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
     font-size:12.5px;
     border-bottom:2px solid #1e3a5f;
     position:sticky;
-    top:0;
+    top:-1px;
     z-index:2;
     white-space:nowrap;
+    box-shadow:0 -3px 0 0 #262626;
   }}
   .custom-table td{{
     padding:9.5px 6px;
@@ -2646,6 +2647,8 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
   .alert-경계{{background:rgba(224,112,32,0.22);color:#f4a261;border:1px solid #e07020;}}
   .alert-심각1{{background:rgba(230,57,70,0.25);color:#ff6b6b;border:1px solid #e63946;}}
   .alert-해제{{background:rgba(139,155,170,0.22);color:#c3ced8;border:1px solid #8b9baa;}}
+  .alert-badge{{white-space:nowrap;}}
+  @media (max-width:600px){{ .alert-badge{{padding:3px 6px;letter-spacing:-0.3px;}} }}
 
   /* 숫자 데이터 강조 색상 */
   .val-none{{color:#6b8fa8;font-weight:500;}}
@@ -3100,7 +3103,7 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
               <td><span class="val-none">4</span></td>
               <td><span class="val-pre">7</span></td>
               <td><span class="val-adv">18</span></td>
-              <td><span class="val-warn">8</span></td>
+              <td><span class="val-warn">6</span></td>
             </tr>
            <tr>
               <td><span class="alert-badge alert-심각1">심각1</span></td>
