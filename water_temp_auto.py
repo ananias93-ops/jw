@@ -1459,6 +1459,9 @@ WRN_HTML = r"""
 .wrn-pop .h{font-weight:700;font-size:13px;margin-bottom:4px}
 .wrn-pop .s{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:700;margin-bottom:6px}
 .wrn-pop .x{color:#9e9e9e;font-size:11px;line-height:1.45}
+.wrn-pop .hh{margin-top:6px;padding-top:5px;border-top:1px solid #ffffff14;color:#9e9e9e;font-size:10.5px}
+.wrn-pop .hr{font-size:11.5px;line-height:1.5}
+.wrn-pop .hr b{font-weight:600;color:#e6e6e6;margin-right:4px}
 .wrn-tip{background:#262626!important;border:1px solid #ffffff1a!important;color:#fff!important;font-size:11px!important;padding:2px 7px!important;box-shadow:none!important}
 .wrn-tip::before{display:none!important}
 #map0 path.wrn-z:focus{outline:none}
@@ -1471,11 +1474,14 @@ WRN_HTML = r"""
   function COLM(){return PAL[mode()];}
   var on=false, grp=null, loading=null, idx={high:-1,low:-1};
   // 날짜별 해역 단계: {high:{'07.27':{'해역명':'경보',...}}, low:{...}} — 자료가 연결되면 채워짐 (없으면 미발표로 칠함)
-  var HIST=window.WRN_HIST||{high:{},low:{}};
+  function HIST(){return window.WRN_HIST||{high:{},low:{}};}
   function el(id){return document.getElementById(id);}
   function load(){
-    if(window.HOT_ZONES) return Promise.resolve();
-    if(!loading) loading=new Promise(function(ok,no){var s=document.createElement('script');s.src='hot_zones2.js?v=1';s.onload=ok;s.onerror=function(){loading=null;no();};document.head.appendChild(s);});
+    if(window.HOT_ZONES&&window.WRN_HIST) return Promise.resolve();
+    if(!loading) loading=new Promise(function(ok,no){
+      var need=2,fail=false;function done(){if(--need===0){fail?(loading=null,no()):ok();}}
+      var s=document.createElement('script');s.src='hot_zones2.js?v=1';s.onload=done;s.onerror=function(){fail=true;done();};document.head.appendChild(s);
+      var h=document.createElement('script');h.src='wrn_hist.js?v='+Math.floor(Date.now()/600000);h.onload=done;h.onerror=done;document.head.appendChild(h);});
     return loading;
   }
   function mode(){return (typeof tempMode!=='undefined'&&tempMode==='low')?'low':'high';}
@@ -1492,10 +1498,17 @@ WRN_HTML = r"""
       });
       break;
     }
+    // 해역별 이력(wrn_hist.js)에만 있는 날짜는 해역 수를 세어서 행으로 추가
+    var H=HIST()[m]||{}, tot=Object.keys(window.HOT_ZONES||{}).length||35, have={};
+    out.forEach(function(r){have[r.date]=1;});
+    Object.keys(H).forEach(function(d){ if(have[d]) return; var c={'예비특보':0,'주의보':0,'경보':0};
+      Object.keys(H[d]).forEach(function(z){ if(c[H[d][z]]!=null) c[H[d][z]]++; });
+      out.push({date:d,none:tot-c['예비특보']-c['주의보']-c['경보'],pre:c['예비특보'],adv:c['주의보'],warn:c['경보']}); });
+    out.sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0;});
     return out;
   }
   function cur(){var m=mode(),R=rows(m); if(!R.length) return null; if(idx[m]<0||idx[m]>=R.length) idx[m]=R.length-1; return {R:R,i:idx[m],r:R[idx[m]]};}
-  function lvOf(name){var c=cur(); if(!c) return ''; var h=(HIST[mode()]||{})[c.r.date]||{}; return h[name]||'';}
+  function lvOf(name){var c=cur(); if(!c) return ''; var h=(HIST()[mode()]||{})[c.r.date]||{}; return h[name]||'';}
   function legend(){
     var m=mode(), nm=m==='low'?'저수온':'고수온', c=cur(), tot=Object.keys(window.HOT_ZONES||{}).length||35;
     var v=c?{'경보':c.r.warn,'주의보':c.r.adv,'예비특보':c.r.pre,'미발표':c.r.none}:{'경보':0,'주의보':0,'예비특보':0,'미발표':tot};
@@ -1509,7 +1522,13 @@ WRN_HTML = r"""
   function popup(name){
     var lv=lvOf(name), c=lv?COLM()[lv]:'#5a5a5a', k=cur();
     return '<div class="wrn-pop"><div class="h">'+name+'</div><span class="s" style="background:'+c+';color:'+(lv?'#1b1b1b':'#fff')+'">'+(lv||'미발표')+'</span>'+
-      '<div class="x">'+(k?k.r.date+'. 기준 · ':'')+'해역별 발표·해제 이력은 자료가 연결되면 여기에 보여요.</div></div>';
+      '<div class="x">'+(k?k.r.date+'. 기준':'')+'</div>'+zhist(name)+'</div>';
+  }
+  // 해역 한 곳의 2026년 단계 변화 (날짜순)
+  function zhist(name){
+    var H=HIST()[mode()]||{}, ds=Object.keys(H).sort(), prev='', out=[];
+    ds.forEach(function(d){ var lv=H[d][name]||''; if(lv!==prev){ out.push('<div class="hr"><b>'+d+'.</b> '+(lv?'<span style="color:'+COLM()[lv]+'">'+lv+'</span>'+(prev?' 변경':' 발표'):'해제')+'</div>'); prev=lv; } });
+    return out.length?'<div class="hh">2026년 이력</div>'+out.join(''):'<div class="hh">2026년 발표 이력 없음</div>';
   }
   function draw(){
     var map=maps[0]; if(!map) return;
