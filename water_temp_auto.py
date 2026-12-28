@@ -1484,7 +1484,7 @@ WRN_HTML = r"""
     if(window.HOT_ZONES&&window.WRN_HIST) return Promise.resolve();
     if(!loading) loading=new Promise(function(ok,no){
       var need=2,fail=false;function done(){if(--need===0){fail?(loading=null,no()):ok();}}
-      var s=document.createElement('script');s.src='hot_zones3.js?v=1';s.onload=done;s.onerror=function(){fail=true;done();};document.head.appendChild(s);
+      var s=document.createElement('script');s.src='hot_zones3.js?v=2';s.onload=done;s.onerror=function(){fail=true;done();};document.head.appendChild(s);
       var h=document.createElement('script');h.src='wrn_hist.js?v='+Math.floor(Date.now()/600000);h.onload=done;h.onerror=done;document.head.appendChild(h);});
     return loading;
   }
