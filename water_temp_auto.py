@@ -1638,6 +1638,8 @@ DETAIL_POPUP_HTML = r"""<style>
 .detail-btn:hover{background:#3a3a3a;border-color:#777}
 .popup-chart{position:relative;width:270px;height:170px}
 .popup-chart-msg{font-size:12px;color:#9e9e9e;padding:30px 0;text-align:center;width:270px}
+.popup-chart-note{font-size:11px;color:#9e9e9e;margin-top:2px;width:270px;text-align:right}
+.popup-chart-note b{font-weight:700}
 </style>
 <script>
 (function(){
@@ -1645,6 +1647,10 @@ DETAIL_POPUP_HTML = r"""<style>
  const load = () => hist || (hist = fetch('history.json?t=' + Date.now()).then(r => { if (!r.ok) throw 0; return r.json(); }).catch(e => { hist = null; throw e; }));
  const fmt = t => t == null ? '-' : t.toFixed(1);
  const BLUE = '#3182f6';
+ // 특보 기준선: 저수온 예비특보 7℃·주의보 4℃, 고수온 예비특보 25℃·주의보 28℃ (색은 특보 해역 색과 같음)
+ const TH = { low: [{ n: '예비특보', v: 7, c: '#7ec8e3' }, { n: '주의보', v: 4, c: '#4d8dff' }],
+              high: [{ n: '예비특보', v: 25, c: '#52b788' }, { n: '주의보', v: 28, c: '#ff9f43' }] };
+ const thMode = () => (typeof tempMode !== 'undefined' && tempMode === 'low') ? 'low' : 'high';
  function draw(box, H, v, k) {
   const hourDate = i => { const d = new Date(H.h0 + ':00'); d.setHours(d.getHours() + i); return d; };
   let labels, data, raw = null;
@@ -1669,12 +1675,22 @@ DETAIL_POPUP_HTML = r"""<style>
    const p = m.data[last[1]];
    if (p) { g.beginPath(); g.arc(p.x, p.y, 5, 0, 7); g.fillStyle = BLUE; g.fill(); g.lineWidth = 2; g.strokeStyle = '#262626'; g.stroke(); }
    g.restore(); } };
+  const ths = TH[thMode()];
+  // 그래프 범위 안에 들어오는 기준만 점선으로 그림
+  const base = { id: 'base', beforeDatasetsDraw(c) {
+   const y = c.scales.y, a = c.chartArea, g = c.ctx; if (!y) return;
+   g.save(); g.font = '600 10px KakaoSmall, sans-serif'; g.textBaseline = 'bottom';
+   ths.forEach(t => { if (t.v < y.min || t.v > y.max) return; const py = y.getPixelForValue(t.v);
+    g.strokeStyle = t.c; g.globalAlpha = .75; g.lineWidth = 1; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(a.left, py); g.lineTo(a.right, py); g.stroke();
+    g.globalAlpha = 1; g.setLineDash([]); g.fillStyle = t.c; g.fillText(t.n + ' ' + t.v + '℃', a.left + 2, py - 2); });
+   g.restore(); } };
   const guide = { id: 'guide', afterDraw(c) {
    const a = c.tooltip && c.tooltip.getActiveElements && c.tooltip.getActiveElements(); if (!a || !a.length) return;
    const g = c.ctx, x = a[0].element.x; g.save(); g.strokeStyle = '#ffffff33'; g.lineWidth = 1; g.setLineDash([3, 3]);
    g.beginPath(); g.moveTo(x, c.chartArea.top); g.lineTo(x, c.chartArea.bottom); g.stroke(); g.restore(); } };
-  return new Chart(box.querySelector('canvas'), {
-   type: 'line', plugins: [marks, guide],
+  const ch = new Chart(box.querySelector('canvas'), {
+   type: 'line', plugins: [base, marks, guide],
    data: { labels, datasets: [{ data, borderColor: BLUE, borderWidth: 2.5, borderCapStyle: 'round', borderJoinStyle: 'round', fill: true,
     backgroundColor: c => { const ar = c.chart.chartArea; if (!ar) return 'transparent'; const gr = c.chart.ctx.createLinearGradient(0, ar.top, 0, ar.bottom);
      gr.addColorStop(0, 'rgba(49,130,246,.32)'); gr.addColorStop(1, 'rgba(49,130,246,0)'); return gr; },
@@ -1692,6 +1708,15 @@ DETAIL_POPUP_HTML = r"""<style>
       ticks: { color: '#7e7e7e', font: { size: 10 }, maxRotation: 0, autoSkip: false,
        callback: (_, i) => k === 'd' ? (i === 0 || i === 5 || i === labels.length - 1 ? labels[i] : '') : (hourDate(i).getHours() === 0 ? labels[i] : '') } },
      y: { display: false, grace: '18%' } } } });
+  // 기준선이 하나도 안 보이면, 가장 가까운 기준까지 남은 수온을 글자로
+  const y = ch.scales.y;
+  if (y && !ths.some(t => t.v >= y.min && t.v <= y.max)) {
+   const t = ths.reduce((m, x) => Math.abs(x.v - last[0]) < Math.abs(m.v - last[0]) ? x : m), d = t.v - last[0];
+   const note = document.createElement('div'); note.className = 'popup-chart-note';
+   note.innerHTML = '<b style="color:' + t.c + '">' + t.n + '</b> 기준(' + t.v + '℃)까지 ' + (d > 0 ? '+' : '−') + Math.abs(d).toFixed(1) + '℃';
+   box.after(note);
+  }
+  return ch;
  }
  document.addEventListener('click', e => {
   const btn = e.target.closest && e.target.closest('.detail-btn'); if (!btn) return;
@@ -1726,12 +1751,13 @@ def _haversine_km(lat1, lng1, lat2, lng2) -> float:
     return 2 * R * math.asin(math.sqrt(a))
 
 
-def _build_special_points_js(results: list[dict]) -> tuple[str, dict]:
+def _build_special_points_js(results: list[dict], mode: str = "high") -> tuple[str, dict]:
     """
     1번 탭(금일수온) 우측 상단 '특이지점' 아이콘 클릭 시 표시할 마커를 생성.
 
     판정 기준:
       1) 금일·전일·2일전 수온이 모두 28.0°C 이상   → 빨강(#ff0000)
+         (저수온 mode="low": 모두 4.0°C 이하       → 보라(#a63cff), 저수온 경보 기준)
       2) (1)이 아니면서, 반경상 가장 가까운 관측소 2곳 중
          어느 하나라도 금일수온이 5.0°C 이상 차이   → 파랑(#0019F4)
       3) 그 외                                      → 회색(#8a8a8a)
@@ -1758,15 +1784,16 @@ def _build_special_points_js(results: list[dict]) -> tuple[str, dict]:
 
         r = p["r"]
         t_today, t_yest, t_2ago = r.get("금일수온"), r.get("전일수온"), r.get("2일전수온")
-        hot3 = (
-            t_today is not None and t_yest is not None and t_2ago is not None
-            and t_today >= 28.0 and t_yest >= 28.0 and t_2ago >= 28.0
-        )
+        three = t_today is not None and t_yest is not None and t_2ago is not None
+        if mode == "low":
+            hot3 = three and t_today <= 4.0 and t_yest <= 4.0 and t_2ago <= 4.0
+        else:
+            hot3 = three and t_today >= 28.0 and t_yest >= 28.0 and t_2ago >= 28.0
         # 냉수대 판정: 본인이 인접 관측소보다 5도 이상 '낮은' 경우만 해당 (높은 지점은 제외)
         cold_spot = any((q["t"] - p["t"]) >= 5.0 for _, q in nearest2)
 
         if hot3:
-            color, reason = "#ff0000", "3일 연속 28℃ 이상"
+            color, reason = ("#a63cff", "3일 연속 4℃ 이하") if mode == "low" else ("#ff0000", "3일 연속 28℃ 이상")
             counts["red"] += 1
         elif cold_spot:
             color, reason = "#0019F4", "인접 관측소보다 5℃ 이상 낮음 (냉수대)"
@@ -1790,7 +1817,7 @@ def _build_special_points_js(results: list[dict]) -> tuple[str, dict]:
         icon_html = f"<div class='special-marker' style='background:{color};'></div>"
         marker_lines.append(
             f"  L.marker([{p['lat']},{p['lng']}],{{icon:L.divIcon({{className:'',html:{repr(icon_html)},iconSize:[15,15],iconAnchor:[7,7],popupAnchor:[0,-9]}})}})"
-            f".addTo(specialLayerGroup).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:230}});"
+            f".addTo({'specialLayerGroupLow' if mode == 'low' else 'specialLayerGroup'}).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:230}});"
         )
 
     return "\n".join(marker_lines), counts
@@ -2212,6 +2239,7 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
     over24_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 24.0)
     markers_avg_js, no_coord_avg = _build_markers_js(hot_avg, "금일수온", fmt_diff)
     special_js, special_counts = _build_special_points_js(results)
+    special_low_js, _ = _build_special_points_js(results, "low")
 
     hot_last = [r for r in results if r["최근관측온도"] is not None]
     hot_last.sort(key=lambda r: r["최근관측온도"], reverse=True)
@@ -2896,11 +2924,12 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
     <button class="water-info-toggle" id="water-info-toggle" type="button" aria-label="수온 마커 표시 온오프" title="수온 표시 온/오프">수온</button>
     <button class="farm-toggle" id="farm-toggle" type="button" aria-label="양식장 표시" title="양식장 표시">양식장</button>
     <button class="contour-toggle wrn-toggle" id="wrn-toggle" type="button" aria-label="특보 해역 표시" title="특보 해역 표시" aria-pressed="false">특보<sup class="tg-ref">참고</sup></button>
-    <button class="special-toggle hi-only" id="special-toggle" type="button" aria-label="특이지점 표시" title="특이지점 표시 (3일 연속 28℃ 이상 / 인접 관측소와 5℃ 이상 차이)">특이지점</button>
+    <button class="special-toggle" id="special-toggle" type="button" aria-label="특이지점 표시" title="특이지점 표시 (고수온 3일 연속 28℃ 이상 · 저수온 3일 연속 4℃ 이하 / 인접 관측소와 5℃ 이상 차이)">특이지점</button>
   </div>
   <div class="wrn-lg" id="wrn-lg" aria-live="polite"></div>
-  <div class="special-legend-hint hi-only" id="special-legend-hint">
-    <div class="legend-row"><div class="legend-dot" style="background:#ff0000"></div> 3일 연속 28℃ 이상</div>
+  <div class="special-legend-hint" id="special-legend-hint">
+    <div class="legend-row hi-only"><div class="legend-dot" style="background:#ff0000"></div> 3일 연속 28℃ 이상</div>
+    <div class="legend-row lo-only"><div class="legend-dot" style="background:#a63cff"></div> 3일 연속 4℃ 이하</div>
     <div class="legend-row"><div class="legend-dot" style="background:#0019F4"></div> 인접 관측소와 5℃↑ 차이</div>
     <div class="legend-row"><div class="legend-dot" style="background:#8a8a8a"></div> 특이사항 없음</div>
   </div>
@@ -3246,6 +3275,7 @@ const maps = [null, null];
 
 // ── 금일 수온 탭: 특이지점 레이어 ──
 let specialLayerGroup = null;
+let specialLayerGroupLow = null;   // 저수온 특이지점 (3일 연속 4℃ 이하)
 let specialModeActive = false;
 let baseLayerGroup0 = null;
 
@@ -3256,15 +3286,17 @@ function setSpecialMode(active) {{
   document.getElementById('special-toggle')?.classList.toggle('active', active);
   document.getElementById('special-toggle')?.setAttribute('aria-pressed', String(active));
   document.getElementById('special-legend-hint')?.classList.toggle('show', active);
+  const sg = (tempMode === 'low' && specialLayerGroupLow) ? specialLayerGroupLow : specialLayerGroup;
+  [specialLayerGroup, specialLayerGroupLow].forEach(g => {{ if (g && g !== sg && map.hasLayer(g)) map.removeLayer(g); }});
   if (active) {{
     if (baseLayerGroup0 && map.hasLayer(baseLayerGroup0)) map.removeLayer(baseLayerGroup0);
-    if (!map.hasLayer(specialLayerGroup)) specialLayerGroup.addTo(map);
+    if (!map.hasLayer(sg)) sg.addTo(map);
     if (farmLegendControl && farmLegendControl.getContainer) {{
       const c = farmLegendControl.getContainer();
       if (c) c.style.display = 'none';
     }}
   }} else {{
-    if (map.hasLayer(specialLayerGroup)) map.removeLayer(specialLayerGroup);
+    if (map.hasLayer(sg)) map.removeLayer(sg);
     if (baseLayerGroup0 && waterInfoVisible && !map.hasLayer(baseLayerGroup0)) baseLayerGroup0.addTo(map);
     if (farmLegendControl && farmLegendControl.getContainer) {{
       const c = farmLegendControl.getContainer();
@@ -3854,7 +3886,7 @@ function setTempMode(mode) {{
   document.body.classList.toggle('mode-low', mode === 'low');
   document.body.classList.toggle('mode-high', mode === 'high');
   document.querySelectorAll('.temp-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-  if (mode === 'low' && specialModeActive) setSpecialMode(false);   // 특이지점은 고수온 전용
+  if (specialModeActive) {{ setSpecialMode(false); setSpecialMode(true); }}   // 고·저수온 특이지점 바꿔 끼우기
   for (let i = 0; i < 2; i++) {{
     const m = maps[i], g = tempGroups[i];
     if (!m || !g) continue;
@@ -3887,7 +3919,9 @@ function initMap(idx) {{
   if (idx === 0) {{
     baseLayerGroup0 = tempGroups[0][tempMode];
     specialLayerGroup = L.layerGroup();
+    specialLayerGroupLow = L.layerGroup();
     {special_js}
+    {special_low_js}
     initFarmTools(m);
   }}
 }}
