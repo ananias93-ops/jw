@@ -2595,6 +2595,10 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
   .row-current.row-attn td{{border-top:1px solid rgba(42,157,143,0.5);border-bottom:1px solid rgba(42,157,143,0.5);}}
   .row-current.row-attn .tag-now{{background:#2a9d8f;color:#ffffff;}}
   .val-lpre{{color:#7ec8e3;font-weight:700;}}
+  /* 주의 단계의 현재 행: 주의 색(노랑) */
+  .row-current.row-caution{{background:rgba(230,184,0,0.14) !important;}}
+  .row-current.row-caution td{{border-top:1px solid rgba(230,184,0,0.5);border-bottom:1px solid rgba(230,184,0,0.5);}}
+  .row-current.row-caution .tag-now{{background:#e6b800;color:#1b1b1b;}}
   .tag-now{{
     display:inline-block;
     font-size:9.5px;
@@ -3145,8 +3149,8 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
               <td><span class="val-none">0</span></td>
               <td><span class="val-none">0</span></td>
             </tr>
-            <tr class="row-current row-attn">
-              <td><span class="alert-badge alert-관심">관심</span><span class="tag-now">현재</span></td>
+            <tr class="row-current row-caution">
+              <td><span class="alert-badge alert-주의">주의</span><span class="tag-now">현재</span></td>
               <td><b>12.24</b></td>
               <td><span class="val-none">21</span></td>
               <td><span class="val-lpre">14</span></td>
