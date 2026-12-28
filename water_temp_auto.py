@@ -7,7 +7,7 @@ NIFS 전국 수온 관측소 데이터 수집기 및 피해현황 자동 갱신 
       • 2행: 2026 일자별 누계 추이 콤보 차트 + 지역별·품종별 스택 차트
       • 3행: 역대 고수온 피해 통계 + 역대 저수온 피해 통계 (축 색상 일치화)
 - 우측 상단 [저수온|고수온] 토글 (기본: 저수온): 마커 색·범례·통계·피해현황 1~2행이 모드에 따라 전환
-  · 저수온 마커: 8~7℃ 옅은 파랑 / 7~5℃ 중간 파랑 / 5℃ 이하 짙은 파랑
+  · 저수온 마커: 8~7℃ 하늘 / 7~4℃ 파랑 / 4℃ 이하 보라 (저수온 주의보 기준 4℃)
 - 기능:
   1. .py 동일 폴더 및 바탕화면 폴더의 HWPX 보고서/사진 자동 감지 및 캐싱
   2. 엑셀 보고서(.xlsx) 및 대시보드 웹페이지(.html) 동시 생성
@@ -717,9 +717,9 @@ def _build_markers_js(hot: list[dict], field: str, fmt_diff_fn, mode: str = "hig
         sea = r["해역"]
 
         if mode == "low":
-            # 저수온: 청록 → 파랑 → 보라 (8~7℃ / 7~5℃ / 5℃ 이하)
+            # 저수온: 청록 → 파랑 → 보라 (8~7℃ / 7~4℃ / 4℃ 이하, 주의보 기준 4℃)
             # 바다색과 겹치지 않도록 가장 위험한 구간을 보라로 표시
-            if t <= 5.0:    bg, size, label, font_size = "#a63cff", 30, f"{t:.1f}", 9
+            if t <= 4.0:    bg, size, label, font_size = "#a63cff", 30, f"{t:.1f}", 9
             elif t <= 7.0:  bg, size, label, font_size = "#2f6bff", 10, "", 0
             elif t <= 8.0:  bg, size, label, font_size = "#3fd0e6", 10, "", 0
             else:           bg, size, label, font_size = "#7a8a9a", 10, "", 0
@@ -2238,8 +2238,8 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
     markers_last_low_js, _ = _build_markers_js(low_last, "최근관측온도", fmt_diff, mode="low", group_var="layerGroupLow")
     min_temp  = f"{min(valid_temps):.1f}" if valid_temps else "—"
     def _low_bins(vals):
-        return (sum(1 for t in vals if t <= 5.0),
-                sum(1 for t in vals if 5.0 < t <= 7.0),
+        return (sum(1 for t in vals if t <= 4.0),
+                sum(1 for t in vals if 4.0 < t <= 7.0),
                 sum(1 for t in vals if 7.0 < t <= 8.0),
                 sum(1 for t in vals if t > 8.0))
     lb5_cnt, lb7_cnt, lb10_cnt, lbover_cnt = _low_bins(valid_temps)
@@ -2885,8 +2885,8 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
   </div>
   <div class="stat-bar lo-only" id="sb0-low">
     <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
-    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 5.0°C 이하&nbsp;<span class="val lcnt">{lb5_cnt}개소</span></div>
-    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 5.1 ~ 7.0°C&nbsp;<span class="val lcnt">{lb7_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 4.0°C 이하&nbsp;<span class="val lcnt">{lb5_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 4.1 ~ 7.0°C&nbsp;<span class="val lcnt">{lb7_cnt}개소</span></div>
     <div class="legend-row"><div class="legend-dot" style="background:#3fd0e6;border-color:#a8f0fa"></div> 7.1 ~ 8.0°C&nbsp;<span class="val lcnt">{lb10_cnt}개소</span></div>
     <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 8.1°C 이상&nbsp;<span class="val lcnt">{lbover_cnt}개소</span></div>
     <div class="sb-info"><span class="lbl">최저 수온</span>&nbsp;<span class="val">{min_temp}°C</span><div class="low-rank" id="low-rank-0"></div></div>
@@ -2938,8 +2938,8 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
   </div>
   <div class="stat-bar lo-only" id="sb1-low">
     <div class="sb-head" onclick="toggleSb(this)">범례 <span class="sb-caret">▾</span></div>
-    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 5.0°C 이하&nbsp;<span class="val lcnt">{llb5_cnt}개소</span></div>
-    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 5.1 ~ 7.0°C&nbsp;<span class="val lcnt">{llb7_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#a63cff;border-color:#d9a6ff"></div> 4.0°C 이하&nbsp;<span class="val lcnt">{llb5_cnt}개소</span></div>
+    <div class="legend-row"><div class="legend-dot" style="background:#2f6bff;border-color:#8ec0ff"></div> 4.1 ~ 7.0°C&nbsp;<span class="val lcnt">{llb7_cnt}개소</span></div>
     <div class="legend-row"><div class="legend-dot" style="background:#3fd0e6;border-color:#a8f0fa"></div> 7.1 ~ 8.0°C&nbsp;<span class="val lcnt">{llb10_cnt}개소</span></div>
     <div class="legend-row"><div class="legend-dot" style="background:#7a8a9a;border-color:#aab4be"></div> 8.1°C 이상&nbsp;<span class="val lcnt">{llbover_cnt}개소</span></div>
     <div class="sb-info"><span class="lbl">최저 수온</span>&nbsp;<span class="val">{last_min}°C</span><div class="low-rank" id="low-rank-1"></div></div>
@@ -3897,7 +3897,7 @@ mapsInited[0] = true;
 
 // ── 저수온: 하단 최저수온 20개 지점 목록 (누르면 그 지점으로 이동하고 팝업 열기) ──
 const lowRankData = {json_low_rank};
-function lowRankColor(t) {{ return t <= 5.0 ? '#a63cff' : t <= 7.0 ? '#2f6bff' : t <= 8.0 ? '#3fd0e6' : '#7a8a9a'; }}
+function lowRankColor(t) {{ return t <= 4.0 ? '#a63cff' : t <= 7.0 ? '#2f6bff' : t <= 8.0 ? '#3fd0e6' : '#7a8a9a'; }}
 function renderLowRank(idx) {{
   const box = document.getElementById('low-rank-' + idx);
   const list = lowRankData[idx] || [];
