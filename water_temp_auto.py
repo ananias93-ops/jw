@@ -4188,7 +4188,7 @@ addEventListener('load', () => setTimeout(() => {{
  document.getElementById('side-dim').addEventListener('click',()=>set(true));
  document.querySelectorAll('header .tab-btn').forEach(t=>t.addEventListener('click',()=>{{ if(mobile.matches) set(true); }}));
  mobile.addEventListener('change',()=>set(mobile.matches));
- set(mobile.matches);
+ set(false);   // 처음 열면 휴대폰에서도 메뉴를 펼쳐 둠 (지도 쪽을 누르거나 메뉴를 고르면 닫힘)
 }})();
 </script>
 {WRN_HTML}
