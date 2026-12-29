@@ -1485,11 +1485,11 @@ WRN_HTML = r"""
 <style>
 /* 고·저수온 지도 우측 상단 버튼: 다른 화면(적조·해파리)과 같은 글자 버튼 */
 .map-action-controls{gap:6px;}
-.map-action-controls .water-info-toggle,.map-action-controls .farm-toggle,.map-action-controls .contour-toggle,.map-action-controls .special-toggle{width:auto;height:36px;padding:0 14px;border:1px solid #ffffff1a;border-radius:12px;background:#262626;color:#d4d4d4;font-size:12.5px;font-weight:600;font-family:inherit;cursor:pointer;box-shadow:0 2px 8px #0003;white-space:nowrap;backdrop-filter:none;}
-.map-action-controls .water-info-toggle:hover,.map-action-controls .farm-toggle:hover,.map-action-controls .contour-toggle:hover,.map-action-controls .special-toggle:hover{color:#fff;border-color:#777;}
-.map-action-controls .water-info-toggle.active,.map-action-controls .farm-toggle.active,.map-action-controls .contour-toggle.active,.map-action-controls .special-toggle.active{background:#f1f1f1;border-color:#f1f1f1;color:#1b1b1b;box-shadow:0 2px 8px #0003;}
+.map-action-controls .water-info-toggle,.map-action-controls .farm-toggle,.map-action-controls .contour-toggle{width:auto;height:36px;padding:0 14px;border:1px solid #ffffff1a;border-radius:12px;background:#262626;color:#d4d4d4;font-size:12.5px;font-weight:600;font-family:inherit;cursor:pointer;box-shadow:0 2px 8px #0003;white-space:nowrap;backdrop-filter:none;}
+.map-action-controls .water-info-toggle:hover,.map-action-controls .farm-toggle:hover,.map-action-controls .contour-toggle:hover{color:#fff;border-color:#777;}
+.map-action-controls .water-info-toggle.active,.map-action-controls .farm-toggle.active,.map-action-controls .contour-toggle.active{background:#f1f1f1;border-color:#f1f1f1;color:#1b1b1b;box-shadow:0 2px 8px #0003;}
 .map-action-controls .tg-ref{font-size:9px;font-weight:500;margin-left:2px;vertical-align:super;line-height:0;opacity:.75;}
-@media (max-width:700px){ body .map-action-controls{align-items:flex-end;gap:6px;} .map-action-controls .water-info-toggle,.map-action-controls .farm-toggle,.map-action-controls .contour-toggle,.map-action-controls .special-toggle{width:auto;height:32px;padding:0 11px;font-size:11.5px;} }
+@media (max-width:700px){ body .map-action-controls{align-items:flex-end;gap:6px;} .map-action-controls .water-info-toggle,.map-action-controls .farm-toggle,.map-action-controls .contour-toggle{width:auto;height:32px;padding:0 11px;font-size:11.5px;} }
 /* 특보 범례 상자 */
 .wrn-lg{position:absolute;bottom:22px;right:10px;z-index:1000;background:#262626;border:1px solid #ffffff1a;border-radius:10px;color:#fff;box-shadow:0 2px 8px #0003;padding:8px 10px 6px;font-size:11px;line-height:1.4;display:none;width:150px;box-sizing:border-box;}
 .wrn-lg.show{display:block}
@@ -1618,7 +1618,6 @@ WRN_HTML = r"""
       on=v; if(v) idx={high:-1,low:-1}; b.classList.toggle('active',v); b.setAttribute('aria-pressed',String(v));
       el(LG).classList.toggle('show',v);
       if(!v){ if(grp&&maps[k]) maps[k].removeLayer(grp); return; }
-      if(!k&&typeof specialModeActive!=='undefined'&&specialModeActive&&typeof setSpecialMode==='function') setSpecialMode(false);
       el(LG).innerHTML='<div class="r" style="color:#9e9e9e">불러오는 중…</div>';
       load().then(refresh).catch(function(){ el(LG).innerHTML='<div class="r" style="color:#9e9e9e;white-space:normal">해역 자료를 못 불러왔어요</div>'; });
     }
@@ -1632,7 +1631,6 @@ WRN_HTML = r"""
         idx[m]=Math.max(0,Math.min(R.length-1,idx[m]+parseInt(t.dataset.d,10))); refresh();
       });
       if(window.L&&L.DomEvent){ L.DomEvent.disableClickPropagation(el(LG)); L.DomEvent.disableScrollPropagation(el(LG)); }
-      if(!k){ var sp=el('special-toggle'); if(sp) sp.addEventListener('click',function(){ if(on&&typeof specialModeActive!=='undefined'&&specialModeActive) set(false); }); }
     }
     // 기본은 켜짐: 지도가 만들어지면 바로 표시 (최근관측수온 지도는 탭을 처음 열 때 만들어짐)
     function start(){ bind(); var t=setInterval(function(){ if(typeof maps!=='undefined'&&maps[k]){ clearInterval(t); if(!on) set(true); } },200); }
@@ -1788,87 +1786,6 @@ DETAIL_POPUP_HTML = r"""<style>
 </script>
 """
 
-
-def _haversine_km(lat1, lng1, lat2, lng2) -> float:
-    """두 좌표 간 거리(km)."""
-    R = 6371.0
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lng2 - lng1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlambda / 2) ** 2
-    return 2 * R * math.asin(math.sqrt(a))
-
-
-def _build_special_points_js(results: list[dict], mode: str = "high") -> tuple[str, dict]:
-    """
-    1번 탭(금일수온) 우측 상단 '특이지점' 아이콘 클릭 시 표시할 마커를 생성.
-
-    판정 기준:
-      1) 금일·전일·2일전 수온이 모두 28.0°C 이상   → 빨강(#ff0000)
-         (저수온 mode="low": 모두 4.0°C 이하       → 보라(#a63cff), 저수온 경보 기준)
-      2) (1)이 아니면서, 반경상 가장 가까운 관측소 2곳 중
-         어느 하나라도 금일수온이 5.0°C 이상 차이   → 파랑(#0019F4)
-      3) 그 외                                      → 회색(#8a8a8a)
-    """
-    pts = []
-    for r in results:
-        nm = r["관측소명"]
-        coords = STATION_COORDS.get(nm)
-        t_today = r.get("금일수온")
-        if coords is None or t_today is None:
-            continue
-        pts.append({"name": nm, "lat": coords[0], "lng": coords[1], "t": t_today, "r": r})
-
-    marker_lines = []
-    counts = {"red": 0, "blue": 0, "gray": 0}
-
-    for p in pts:
-        # 반경(거리) 상 가장 가까운 관측소 2곳 탐색
-        dists = sorted(
-            ((_haversine_km(p["lat"], p["lng"], q["lat"], q["lng"]), q) for q in pts if q is not p),
-            key=lambda x: x[0],
-        )
-        nearest2 = dists[:2]
-
-        r = p["r"]
-        t_today, t_yest, t_2ago = r.get("금일수온"), r.get("전일수온"), r.get("2일전수온")
-        three = t_today is not None and t_yest is not None and t_2ago is not None
-        if mode == "low":
-            hot3 = three and t_today <= 4.0 and t_yest <= 4.0 and t_2ago <= 4.0
-        else:
-            hot3 = three and t_today >= 28.0 and t_yest >= 28.0 and t_2ago >= 28.0
-        # 냉수대 판정: 본인이 인접 관측소보다 5도 이상 '낮은' 경우만 해당 (높은 지점은 제외)
-        cold_spot = any((q["t"] - p["t"]) >= 5.0 for _, q in nearest2)
-
-        if hot3:
-            color, reason = ("#a63cff", "3일 연속 4℃ 이하") if mode == "low" else ("#ff0000", "3일 연속 28℃ 이상")
-            counts["red"] += 1
-        elif cold_spot:
-            color, reason = "#0019F4", "인접 관측소보다 5℃ 이상 낮음 (냉수대)"
-            counts["blue"] += 1
-        else:
-            color, reason = "#8a8a8a", "특이사항 없음"
-            counts["gray"] += 1
-
-        neighbor_info = ", ".join(f"{q['name']} {q['t']:.1f}°C ({d:.1f}km)" for d, q in nearest2) or "—"
-        popup_html = (
-            f"<div class='popup-inner'><div class='popup-name'>{p['name']}</div>"
-            f"<div class='popup-sea'>{r['해역']}</div>"
-            f"<div class='popup-temp'>{t_today:.1f}<span class='unit'> °C</span></div>"
-            f"<div class='popup-row'><span>판정</span><span style='color:{color};font-weight:700'>{reason}</span></div>"
-            f"<div class='popup-row'><span>전일/2일전</span><span>"
-            f"{(f'{t_yest:.1f}' if t_yest is not None else '—')}°C / "
-            f"{(f'{t_2ago:.1f}' if t_2ago is not None else '—')}°C</span></div>"
-            f"<div class='popup-row'><span>인접 2개소</span><span style='font-size:10.5px;text-align:right'>{neighbor_info}</span></div>"
-            f"</div>"
-        )
-        icon_html = f"<div class='special-marker' style='background:{color};'></div>"
-        marker_lines.append(
-            f"  L.marker([{p['lat']},{p['lng']}],{{icon:L.divIcon({{className:'',html:{repr(icon_html)},iconSize:[15,15],iconAnchor:[7,7],popupAnchor:[0,-9]}})}})"
-            f".addTo({'specialLayerGroupLow' if mode == 'low' else 'specialLayerGroup'}).bindPopup({repr(popup_html)},{{className:'custom-popup',maxWidth:230}});"
-        )
-
-    return "\n".join(marker_lines), counts
 
 # ── 2. 해역도 이미지 자동 감지 및 Base64 변환 모듈 ────────
 MAP_IMAGE_PATH = None          # 이번 실행에 쓴 해역도 그림
@@ -2286,8 +2203,6 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
     over25_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 25.0)
     over24_cnt = sum(1 for r in hot_avg if r["금일수온"] >= 24.0)
     markers_avg_js, no_coord_avg = _build_markers_js(hot_avg, "금일수온", fmt_diff)
-    special_js, special_counts = _build_special_points_js(results)
-    special_low_js, _ = _build_special_points_js(results, "low")
 
     hot_last = [r for r in results if r["최근관측온도"] is not None]
     hot_last.sort(key=lambda r: r["최근관측온도"], reverse=True)
@@ -2323,15 +2238,17 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
     llb5_cnt, llb7_cnt, llb10_cnt, llbover_cnt = _low_bins(valid_last)
 
     # ── 저수온: 최저수온 20개 지점 목록 (좌표가 있는 관측소만 — 누르면 그 지점으로 이동) ──
+    # 금일·전일·2일전 수온이 모두 4.0℃ 이하인 관측소는 이름에 보라색 테두리를 그리고, 20위 밖이어도 목록에 넣음
+    def _cold3(r):
+        return all(r.get(k) is not None and r.get(k) <= 4.0 for k in ("금일수온", "전일수온", "2일전수온"))
+
     def _low_rank(rows, field, n=20):
         out = []
         for rank, r in enumerate(rows, 1):   # rank = 지도 팝업의 #순위와 같은 번호
             c = STATION_COORDS.get(r["관측소명"])
-            if c is None or r[field] is None:
+            if c is None or r[field] is None or (len(out) >= n and not _cold3(r)):
                 continue
-            out.append({"r": rank, "n": r["관측소명"], "sea": r["해역"], "t": round(r[field], 1), "lat": c[0], "lng": c[1]})
-            if len(out) >= n:
-                break
+            out.append({"r": rank, "n": r["관측소명"], "sea": r["해역"], "t": round(r[field], 1), "lat": c[0], "lng": c[1], "c3": _cold3(r)})
         return out
     json_low_rank = json.dumps([_low_rank(low_avg, "금일수온"), _low_rank(low_last, "최근관측온도")], ensure_ascii=False)
 
@@ -2458,20 +2375,12 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
 
   /* ── 금일 수온 탭: 우측 상단 지도 제어 및 양식장 전환 UI ── */
   .map-action-controls{{position:absolute;top:10px;right:10px;z-index:1200;display:flex;align-items:center;gap:7px;}}
-  .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle{{position:static;width:42px;height:42px;border:1px solid #2a4a70;border-radius:8px;background:rgba(13,30,54,.96);color:#7ec8e3;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(4px);}}
-  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover,.special-toggle:hover{{border-color:#f4a261;color:#f4a261;}}
+  .water-info-toggle,.farm-toggle,.contour-toggle{{position:static;width:42px;height:42px;border:1px solid #2a4a70;border-radius:8px;background:rgba(13,30,54,.96);color:#7ec8e3;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(4px);}}
+  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover{{border-color:#f4a261;color:#f4a261;}}
   .water-info-toggle.active{{background:#1e4b68;border-color:#7ec8e3;color:#e8f4f8;box-shadow:0 0 0 3px rgba(126,200,227,.18);}}
   .farm-toggle.active{{background:#f4a261;border-color:#ffd166;color:#0a1628;box-shadow:0 0 0 3px rgba(244,162,97,.22);}}
   .contour-toggle.active{{background:#2e86de;border-color:#7ec8e3;color:#fff;box-shadow:0 0 0 3px rgba(46,134,222,.25);}}
-  .special-toggle.active{{background:#7a2f2f;border-color:#ff8f8f;color:#ffe3e3;box-shadow:0 0 0 3px rgba(255,0,0,.2);}}
-  .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg,.special-toggle svg{{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}}
-  .special-marker{{width:15px;height:15px;border-radius:50%;cursor:pointer;transition:transform .15s;}}
-  .special-marker:hover{{transform:scale(1.2);}}
-  .special-legend-hint{{position:absolute;bottom:22px;right:10px;z-index:1000;background:rgba(13,30,54,.92);border:1px solid #1e3a5f;border-radius:8px;padding:9px 12px;font-size:11px;color:#b8d8e8;backdrop-filter:blur(4px);display:none;}}
-  .special-legend-hint.show{{display:block;}}
-  .special-legend-hint .legend-row{{display:flex;align-items:center;gap:8px;margin-bottom:4px;white-space:nowrap;}}
-  .special-legend-hint .legend-row:last-child{{margin-bottom:0;}}
-  .special-legend-hint .legend-dot{{width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.4);flex-shrink:0;}}
+  .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg{{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}}
   .contour-msg{{position:absolute;top:60px;right:10px;z-index:1300;background:rgba(13,30,54,.95);border:1px solid #2a4a70;border-radius:8px;padding:9px 13px;font-size:12px;color:#e8f4f8;max-width:230px;line-height:1.4;box-shadow:0 3px 12px rgba(0,0,0,.35);display:none;}}
   .contour-traffic-badge{{position:absolute;bottom:10px;left:10px;z-index:1300;background:rgba(13,30,54,.85);border:1px solid #2a4a70;border-radius:6px;padding:5px 10px;font-size:11px;color:#9fb8cc;box-shadow:0 2px 8px rgba(0,0,0,.3);display:none;}}
   .contour-tip{{background:#0d1e36!important;border:1px solid #2a4a70!important;color:#e8f4f8!important;font-size:11px!important;padding:2px 6px!important;box-shadow:none!important;}}
@@ -2508,9 +2417,8 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
   .farm-popup-row b{{color:#7ec8e3;}}
   @media (max-width:600px) {{
     .map-action-controls{{top:7px;right:7px;gap:6px;}}
-    .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle{{width:39px;height:39px;}}
-    .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg,.special-toggle svg{{width:21px;height:21px;}}
-    .special-legend-hint{{bottom:18px;right:7px;font-size:10.5px;padding:8px 10px;}}
+    .water-info-toggle,.farm-toggle,.contour-toggle{{width:39px;height:39px;}}
+    .water-info-toggle svg,.farm-toggle svg,.contour-toggle svg{{width:21px;height:21px;}}
     .contour-msg{{top:56px;right:7px;max-width:190px;font-size:11px;padding:7px 10px;}}
     .stat-bar{{top:50px;left:7px;}}
     #panel-0 .stat-bar{{top:96px;left:7px;font-size:11px;padding:8px 10px;line-height:1.7;}}
@@ -2793,9 +2701,9 @@ def save_html_map(results: list[dict], filename: str, generated_at: str):
   .temp-mode-btn,.basemap-btn{{border-radius:8px;}}
   .basemap-btn{{color:#d4d4d4;}}
   .basemap-btn.active{{background:#f1f1f1;color:#1b1b1b;}}
-  .stat-bar,.legend,.farm-search,.contour-msg,.special-legend-hint,.no-coord-box,.contour-traffic-badge,.damage-box,.region-trend-modal{{background:#262626;border:1px solid #ffffff1a;border-radius:12px;color:#fff;box-shadow:0 2px 8px #0003;}}
-  .water-info-toggle,.farm-toggle,.contour-toggle,.special-toggle,.farm-gps{{background:#262626;border-color:#ffffff1a;color:#d4d4d4;}}
-  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover,.special-toggle:hover{{border-color:#777;color:#fff;}}
+  .stat-bar,.legend,.farm-search,.contour-msg,.no-coord-box,.contour-traffic-badge,.damage-box,.region-trend-modal{{background:#262626;border:1px solid #ffffff1a;border-radius:12px;color:#fff;box-shadow:0 2px 8px #0003;}}
+  .water-info-toggle,.farm-toggle,.contour-toggle,.farm-gps{{background:#262626;border-color:#ffffff1a;color:#d4d4d4;}}
+  .water-info-toggle:hover,.farm-toggle:hover,.contour-toggle:hover{{border-color:#777;color:#fff;}}
   .water-info-toggle.active,.farm-toggle.active,.contour-toggle.active{{background:#f1f1f1;border-color:#f1f1f1;color:#1b1b1b;box-shadow:none;}}
   .custom-popup .leaflet-popup-content-wrapper,.farm-popup .leaflet-popup-content-wrapper{{background:#262626;border-color:#ffffff1a;border-radius:12px;}}
   .custom-popup .leaflet-popup-tip,.farm-popup .leaflet-popup-tip{{background:#262626;}}
@@ -2909,6 +2817,7 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
 .lr-no{{color:#9e9e9e;font-size:11px;min-width:16px;text-align:right;flex-shrink:0;}}
 .lr-dot{{width:9px;height:9px;border-radius:50%;flex-shrink:0;}}
 .lr-name{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}}
+.lr-c3{{display:inline-block;max-width:100%;box-sizing:border-box;border:1.5px solid #a63cff;border-radius:6px;padding:0 6px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;}}
 .lr-t{{font-weight:700;flex-shrink:0;}}
 #side-legend .stat-bar{{white-space:normal;}}
 /* ── 수산재해현황: 타이틀 전환 버튼 + 위젯 다운로드 ── */
@@ -2975,15 +2884,8 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
     <button class="water-info-toggle" id="water-info-toggle" type="button" aria-label="수온 마커 표시 온오프" title="수온 표시 온/오프">수온</button>
     <button class="farm-toggle" id="farm-toggle" type="button" aria-label="양식장 표시" title="양식장 표시">양식장</button>
     <button class="contour-toggle wrn-toggle" id="wrn-toggle" type="button" aria-label="특보 해역 표시" title="특보 해역 표시" aria-pressed="false">특보<sup class="tg-ref">참고</sup></button>
-    <button class="special-toggle" id="special-toggle" type="button" aria-label="특이지점 표시" title="특이지점 표시 (고수온 3일 연속 28℃ 이상 · 저수온 3일 연속 4℃ 이하 / 인접 관측소와 5℃ 이상 차이)">특이지점</button>
   </div>
   <div class="wrn-lg" id="wrn-lg" aria-live="polite"></div>
-  <div class="special-legend-hint" id="special-legend-hint">
-    <div class="legend-row hi-only"><div class="legend-dot" style="background:#ff0000"></div> 3일 연속 28℃ 이상</div>
-    <div class="legend-row lo-only"><div class="legend-dot" style="background:#a63cff"></div> 3일 연속 4℃ 이하</div>
-    <div class="legend-row"><div class="legend-dot" style="background:#0019F4"></div> 인접 관측소와 5℃↑ 차이</div>
-    <div class="legend-row"><div class="legend-dot" style="background:#8a8a8a"></div> 특이사항 없음</div>
-  </div>
   <div class="farm-search" id="farm-search" role="search">
     <div class="farm-search-row">
       <input id="farm-search-input" type="text" placeholder="양식번호 입력" autocomplete="off" aria-label="양식번호 입력">
@@ -3324,37 +3226,7 @@ function switchTab(idx) {{
 
 const maps = [null, null];
 
-// ── 금일 수온 탭: 특이지점 레이어 ──
-let specialLayerGroup = null;
-let specialLayerGroupLow = null;   // 저수온 특이지점 (3일 연속 4℃ 이하)
-let specialModeActive = false;
 let baseLayerGroup0 = null;
-
-function setSpecialMode(active) {{
-  const map = maps[0];
-  if (!map || !specialLayerGroup) return;
-  specialModeActive = active;
-  document.getElementById('special-toggle')?.classList.toggle('active', active);
-  document.getElementById('special-toggle')?.setAttribute('aria-pressed', String(active));
-  document.getElementById('special-legend-hint')?.classList.toggle('show', active);
-  const sg = (tempMode === 'low' && specialLayerGroupLow) ? specialLayerGroupLow : specialLayerGroup;
-  [specialLayerGroup, specialLayerGroupLow].forEach(g => {{ if (g && g !== sg && map.hasLayer(g)) map.removeLayer(g); }});
-  if (active) {{
-    if (baseLayerGroup0 && map.hasLayer(baseLayerGroup0)) map.removeLayer(baseLayerGroup0);
-    if (!map.hasLayer(sg)) sg.addTo(map);
-    if (farmLegendControl && farmLegendControl.getContainer) {{
-      const c = farmLegendControl.getContainer();
-      if (c) c.style.display = 'none';
-    }}
-  }} else {{
-    if (map.hasLayer(sg)) map.removeLayer(sg);
-    if (baseLayerGroup0 && waterInfoVisible && !map.hasLayer(baseLayerGroup0)) baseLayerGroup0.addTo(map);
-    if (farmLegendControl && farmLegendControl.getContainer) {{
-      const c = farmLegendControl.getContainer();
-      if (c) c.style.display = '';
-    }}
-  }}
-}}
 
 // ── 금일 수온 탭: 양식장 레이어 및 검색/GPS ──
 const FARM_OFFSET = {{lat:-0.0023963963963963965, lng:0.002600511929058334}};
@@ -3528,7 +3400,7 @@ function setWaterInfo(visible) {{
   waterInfoVisible = visible;
   document.getElementById('water-info-toggle')?.classList.toggle('active', visible);
   document.getElementById('water-info-toggle')?.setAttribute('aria-pressed', String(visible));
-  if (map && !specialModeActive && baseLayerGroup0) {{
+  if (map && baseLayerGroup0) {{
     if (visible) {{
       if (!map.hasLayer(baseLayerGroup0)) baseLayerGroup0.addTo(map);
     }} else {{
@@ -3854,12 +3726,6 @@ function initFarmTools(map, legendControl) {{
     contourToggle.setAttribute('aria-pressed', 'false');
     contourToggle.addEventListener('click', () => setContourMode(!contourActive));
   }}
-  const specialToggle = document.getElementById('special-toggle');
-  if (specialToggle && !specialToggle.dataset.bound) {{
-    specialToggle.dataset.bound = 'true';
-    specialToggle.setAttribute('aria-pressed', 'false');
-    specialToggle.addEventListener('click', () => setSpecialMode(!specialModeActive));
-  }}
   if (searchButton && !searchButton.dataset.bound) {{
     searchButton.dataset.bound = 'true';
     searchButton.addEventListener('click', searchFarms);
@@ -3937,12 +3803,11 @@ function setTempMode(mode) {{
   document.body.classList.toggle('mode-low', mode === 'low');
   document.body.classList.toggle('mode-high', mode === 'high');
   document.querySelectorAll('.temp-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-  if (specialModeActive) {{ setSpecialMode(false); setSpecialMode(true); }}   // 고·저수온 특이지점 바꿔 끼우기
   for (let i = 0; i < 2; i++) {{
     const m = maps[i], g = tempGroups[i];
     if (!m || !g) continue;
     ['high', 'low'].forEach(k => {{ if (m.hasLayer(g[k])) m.removeLayer(g[k]); }});
-    if (i === 1 || (waterInfoVisible && !specialModeActive)) g[mode].addTo(m);
+    if (i === 1 || waterInfoVisible) g[mode].addTo(m);
   }}
   if (tempGroups[0]) baseLayerGroup0 = tempGroups[0][mode];
   // 숨겨져 있던 차트가 다시 보일 때 크기 재계산
@@ -3969,10 +3834,6 @@ function initMap(idx) {{
   }}
   if (idx === 0) {{
     baseLayerGroup0 = tempGroups[0][tempMode];
-    specialLayerGroup = L.layerGroup();
-    specialLayerGroupLow = L.layerGroup();
-    {special_js}
-    {special_low_js}
     initFarmTools(m);
   }}
 }}
@@ -3989,7 +3850,7 @@ function renderLowRank(idx) {{
   if (!box) return;
   if (!list.length) {{ box.remove(); return; }}
   box.innerHTML = `<div class="lr-list">` +
-    list.map((p, i) => `<button type="button" class="lr-item" data-i="${{i}}" title="${{farmEscape(p.sea)}}"><span class="lr-dot" style="background:${{lowRankColor(p.t)}}"></span><span class="lr-name">${{farmEscape(p.n)}}</span><span class="lr-t">${{p.t.toFixed(1)}}°C</span></button>`).join('') + '</div>';
+    list.map((p, i) => `<button type="button" class="lr-item" data-i="${{i}}" title="${{farmEscape(p.sea)}}"><span class="lr-dot" style="background:${{lowRankColor(p.t)}}"></span><span class="lr-name">${{p.c3 ? `<span class="lr-c3" title="3일 연속 4℃ 이하">${{farmEscape(p.n)}}</span>` : farmEscape(p.n)}}</span><span class="lr-t">${{p.t.toFixed(1)}}°C</span></button>`).join('') + '</div>';
   box.querySelectorAll('.lr-item').forEach(btn => btn.addEventListener('click', () => {{
     box.querySelectorAll('.lr-item').forEach(b => b.classList.toggle('active', b === btn));
     goLowRank(idx, list[Number(btn.dataset.i)]);
@@ -3998,7 +3859,6 @@ function renderLowRank(idx) {{
 function goLowRank(idx, p) {{
   const map = maps[idx];
   if (!map || !p) return;
-  if (idx === 0 && specialModeActive) setSpecialMode(false);
   if (idx === 0 && !waterInfoVisible) setWaterInfo(true);
   map.closePopup();
   // 휴대폰에서는 메뉴가 지도를 덮으므로 메뉴를 닫고 이동
@@ -4243,6 +4103,7 @@ addEventListener('load', () => setTimeout(() => {{
 }})();
 </script>
 {WRN_HTML}
+<script src="air_temp_ui.js"></script>
 </body>
 </html>"""
 
