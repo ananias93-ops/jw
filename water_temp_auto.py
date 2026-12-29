@@ -2901,8 +2901,8 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
 /* ── 저수온 범례: '최저 수온' 아래 최저수온 20개 지점 목록 ── */
 .low-rank{{margin-top:6px;border-top:1px solid #ffffff1a;padding-top:6px;}}
 .lr-head{{font-size:11px;color:#9e9e9e;line-height:1.6;margin-bottom:2px;}}
-.lr-list{{display:flex;flex-direction:column;gap:1px;max-height:330px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#525252 transparent;}}
-.lr-item{{display:flex;align-items:center;gap:7px;width:100%;padding:4px 6px;margin:0 -6px;border:0;border-radius:6px;background:transparent;color:#fff;font-size:12px;line-height:1.5;text-align:left;cursor:pointer;}}
+.lr-list{{display:flex;flex-direction:column;gap:1px;margin:0 -6px;max-height:330px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#525252 transparent;}}
+.lr-item{{display:flex;align-items:center;gap:7px;width:100%;box-sizing:border-box;padding:4px 6px;margin:0;border:0;border-radius:6px;background:transparent;color:#fff;font-size:12px;line-height:1.5;text-align:left;cursor:pointer;}}
 .lr-item:hover{{background:#ffffff12;}}
 .lr-item.active{{background:#f1f1f1;color:#1b1b1b;}}
 .lr-item.active .lr-no{{color:#525252;}}
