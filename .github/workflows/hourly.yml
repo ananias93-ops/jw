@@ -3,7 +3,8 @@
 # 업로드에는 저장소 Secrets 의 GH_TOKEN(개인 토큰)을 씁니다. 그래야 GitHub Pages 가 새 화면을 다시 배포합니다.
 # 같은 실행에서 해파리 자료(jelly_fetch.py, 인증키는 Secrets 의 NIFS_API_KEY)도 받습니다.
 # 빈산소 실시간 관측소 18곳(hx_buoy.py, 수온정보서비스 화면)도 받습니다.
-# 해파리·빈산소 단계가 실패해도 수온 대시보드 갱신에는 영향이 없습니다.
+# 연안 10개 지점 기온(air_temp.py, 기상청)은 하루 세 번(0시·7시·19시 이후 첫 실행)만 새로 받습니다.
+# 해파리·빈산소·기온 단계가 실패해도 수온 대시보드 갱신에는 영향이 없습니다.
 name: 수온 대시보드 매시간 갱신
 
 on:
@@ -79,4 +80,22 @@ jobs:
           git config user.email "hx-bot@users.noreply.github.com"
           git add hx_buoy.js
           git commit -q -m "빈산소 관측 갱신 ($(date '+%Y-%m-%d %H:%M'))" || { echo "바뀐 것 없음"; exit 0; }
+          for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
+
+      - name: 기온 자료 받기 (기상청, 하루 세 번)
+        continue-on-error: true
+        env:
+          TZ: Asia/Seoul
+        run: python air_temp.py
+
+      - name: 기온 자료 올리기 (새로 받은 때만)
+        continue-on-error: true
+        env:
+          TZ: Asia/Seoul
+        run: |
+          if [ ! -f air_temp.js ] || [ -z "$(git status --porcelain air_temp.js)" ]; then echo "기온 자료 바뀐 것 없음"; exit 0; fi
+          git config user.name "air-bot"
+          git config user.email "air-bot@users.noreply.github.com"
+          git add air_temp.js
+          git commit -q -m "기온 자료 갱신 ($(date '+%Y-%m-%d %H:%M'))"
           for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
