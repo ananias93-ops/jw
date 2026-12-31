@@ -1,0 +1,29 @@
+# 태풍 자료 점검 (손으로만 실행). 지난 태풍 자료를 typhoon_sample.js 로 저장합니다. 사이트 화면에는 영향이 없습니다.
+name: 태풍 자료 점검
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests
+      - name: 태풍 자료 받기
+        env:
+          KMA_API_KEY: ${{ secrets.KMA_API_KEY }}
+          TZ: Asia/Seoul
+        run: python typhoon.py --sample 20261015 20261001 20260925 20260918 20260910 20260903 20260827 20260820 20260810 20260801 20260720 20250901 20170903 20120928 2>&1 | tee typhoon_log.txt
+      - name: 결과 올리기
+        run: |
+          git config user.name "typhoon-bot"
+          git config user.email "typhoon-bot@users.noreply.github.com"
+          git add typhoon_log.txt
+          [ -f typhoon_sample.js ] && git add typhoon_sample.js
+          git commit -q -m "태풍 자료 점검" || exit 0
+          for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
