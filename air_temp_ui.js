@@ -47,6 +47,14 @@
     function h(a,b){if(!b)return null;var o=[];for(var i=0;i<D.past+10;i++){var v=i<D.past?(a?a[i]:null):b[i+k];o.push(v==null?null:v);}return o;}
     return {n:s.n,s:s.s,hi:f(s.hi,x.hi),lo:f(s.lo,x.lo),phi:g(x.phi),plo:g(x.plo),pr:h(s.pr,x.pr),sn:h(s.sn,x.sn)};
   }
+  // 기상청이 강수량을 발표하지 않는 날(글피 이후)은 미국 기상청 GFS 값으로 채움. us[i]=채운 날
+  function fill(s){
+    var U=window.AIR_TEMP_EU&&window.AIR_TEMP_EU.us,x=U&&U.st.filter(function(v){return v.n===s.n;})[0];if(!x||!s.pr)return s;
+    var k=Math.round((Date.parse(D.today)-Date.parse(U.today))/864e5);if(k<0||k>2)return s;
+    var o={};for(var q in s)o[q]=s[q];o.pr=s.pr.slice();o.sn=(s.sn||[]).slice();o.us=[];
+    for(var i=D.past+1;i<s.hi.length;i++){var v=x.pr[i-D.past+k];if(o.pr[i]==null&&v!=null){o.pr[i]=v;o.sn[i]=x.sn[i-D.past+k];o.us[i]=true;}}
+    return o;
+  }
   // 예보 구간의 최저(저수온) 또는 최고(고수온). 같은 값이면 빠른 날짜
   function peak(s){var a=hot()?s.hi:s.lo,b=-1;for(var i=D.past;i<a.length;i++){if(a[i]==null)continue;if(b<0||(hot()?a[i]>a[b]:a[i]<a[b]))b=i;}return b<0?{d:'',v:'-'}:{d:day(b),v:a[b].toFixed(1)+'°'};}
   function range(){var a=[];D.st.forEach(function(s){a=a.concat(s.hi,s.lo);});a=a.filter(function(v){return v!=null;});return [Math.floor(Math.min.apply(null,a))-1,Math.ceil(Math.max.apply(null,a))+1];}
@@ -90,8 +98,10 @@
     g.eachLayer(function(l){var e=l.getElement();if(e){e.style.pointerEvents='none';e.querySelector('.air-card').style.pointerEvents='auto';}});
     if(!hooked[k]){hooked[k]=true;var was=sm;m.on('zoomend resize',function(){var z=small(m);if(on&&z!==was){was=z;draw(k);}else was=z;});}
   }
+  // '01.01.(금) 23:00' → '1/1 23시'
+  function pub(t){var m=/(\d+)\.(\d+)\.\(.\) (\d+)/.exec(t||'');return m?+m[1]+'/'+ +m[2]+' '+ +m[3]+'시':t;}
   function detail(s,from){
-    var e=euro(s),src=[s,e],p=D.past,n=Math.max(s.hi.length,e?e.hi.length:0),lab=[],all=[];for(var i=0;i<n;i++)lab.push(day(i));
+    var e=euro(s);s=fill(s);var src=[s,e],p=D.past,n=Math.max(s.hi.length,e?e.hi.length:0),lab=[],all=[];for(var i=0;i<n;i++)lab.push(day(i));
     src.forEach(function(v){if(v)all=all.concat(v.hi,v.lo,v.phi||[],v.plo||[]);});all=all.filter(function(v){return v!=null;});
     // 탭을 바꿔도 세로축이 같아야 두 예보를 비교할 수 있음
     // 값에 바짝 맞추되, 아래에는 조금만 여유를 둠
@@ -104,8 +114,8 @@
       d.querySelectorAll('.tb button').forEach(function(b,i){b.setAttribute('aria-selected',String(i===k));});
       var v=src[k],q=peak(v);
       d.querySelector('.v').innerHTML='<small>'+q.d+'</small> <span style="color:'+(k?SKY:hot()?RED:BLUE)+'">'+q.v+'</span>';
-      d.querySelector('p').innerHTML=k?'지난 7일은 기상청 관측, 흐린 선은 유럽 모델 · '+window.AIR_TEMP_EU.up.slice(5).replace('-','/')+' 갱신<br>출처: 유럽 ECMWF · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0)'
-        :'기상청 '+(OBS[s.n]||s.n)+' 관측소('+s.s+')'+(s.pr?' · 강수량 예보는 모레까지':' · 가까운 읍면동 예보')+'<br>단기예보 '+D.short+' · 중기예보 '+D.mid+' 발표';
+      d.querySelector('p').innerHTML=k?'지난 7일 기상청 관측 · 흐린 선 유럽 모델 · '+window.AIR_TEMP_EU.up.slice(5).replace('-','/').replace(/^0/,'').replace('/0','/')+' 갱신<br>출처: 유럽 ECMWF · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0)'
+        :'기상청 '+(OBS[s.n]||s.n)+'('+s.s+') · 단기 '+pub(D.short)+' · 중기 '+pub(D.mid)+' 발표<br>'+(s.us?'글피부터 강수량 : 미국 기상청 GFS · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>':'강수량 예보는 모레까지');
       d.querySelector('canvas').setAttribute('aria-label',s.n+' 일 최고·최저기온 그래프, '+(k?'유럽':'기상청')+' 예보');
       
       if(!ch)ch=lines();
@@ -145,7 +155,7 @@
     // 가로축과 '예보' 음영은 기온·강수가 같이 씀
     function lines(){return new Chart(d.querySelector('canvas'),{type:'line',data:{labels:lab,datasets:[set('최고',s.hi,RED),set('최저',s.lo,BLUE),dim('유럽 모델 최고',RED),dim('유럽 모델 최저',BLUE),bar('강수량',function(x){return x.dataIndex<p?RAIN:RAIN+'33';},1,9),bar('눈',function(x){return x.dataIndex<p?SNOW:SNOW+'40';},1,8)]},
       options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
-        plugins:{legend:{display:false},tooltip:{backgroundColor:'#3a3a3a',cornerRadius:10,padding:10,footerFont:{weight:'normal',size:11},filter:function(t){return t.datasetIndex<4||t.raw>0;},callbacks:{footer:function(t){var i=t[0].dataIndex;return t[0].chart.data.datasets[4].data===s.pr&&s.pop&&s.pop[i]!=null?'강수확률 '+s.pop[i]+'%'+(i>=p&&s.pr[i]>0?'\n(강수량은 1mm 미만을 0.5mm로 셈)':''):'';},title:function(t){var i=t[0].dataIndex;return lab[i]+(i<p?' 관측':i===p?' 오늘 (예보)':' 예보');},label:function(t){return ' '+t.dataset.label+' '+t.parsed.y.toFixed(1)+(t.datasetIndex===4?'mm':t.datasetIndex===5?'cm':'℃');},labelColor:function(t){var c=[RED,BLUE,RED+'73',BLUE+'73',RAIN,SNOW][t.datasetIndex];return {borderColor:c,backgroundColor:c};}}}},
+        plugins:{legend:{display:false},tooltip:{backgroundColor:'#3a3a3a',cornerRadius:10,padding:10,footerFont:{weight:'normal',size:11},filter:function(t){return t.datasetIndex<4||t.raw>0;},callbacks:{footer:function(t){var i=t[0].dataIndex;if(t[0].chart.data.datasets[4].data!==s.pr||i<p||!(s.pr[i]>0))return '';return s.us&&s.us[i]?'강수량은 미국 기상청 GFS':'(강수량은 1mm 미만을 0.5mm로 셈)';},title:function(t){var i=t[0].dataIndex;return lab[i]+(i<p?' 관측':i===p?' 오늘 (예보)':' 예보');},label:function(t){return ' '+t.dataset.label+' '+t.parsed.y.toFixed(1)+(t.datasetIndex===4?'mm':t.datasetIndex===5?'cm':'℃');},labelColor:function(t){var c=[RED,BLUE,RED+'73',BLUE+'73',RAIN,SNOW][t.datasetIndex];return {borderColor:c,backgroundColor:c};}}}},
         scales:{x:xax,
           y2:{stack:'a',stackWeight:1,offset:false,min:0,max:wet*1.3,border:{display:false},grid:{display:false},ticks:{display:false}},
           y:{stack:'a',stackWeight:4,min:y0,max:y1,border:{display:false},grid:{color:function(c){return c.tick.value===0?'#7a7a7a':'#3a3a3a';}},ticks:{stepSize:stp,includeBounds:false,color:'#b5b5b5',font:{size:11},callback:function(v){return v-y0<(y1-y0)*.08?'':v+'°';}}}}},
