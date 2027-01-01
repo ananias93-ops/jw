@@ -12,7 +12,7 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sst.js")
 KST = timezone(timedelta(hours=9))
 BASE = "https://www.star.nesdis.noaa.gov/pub/socd/mecb/crw/data/5km/v3.1_op/nc/v1.0/daily"
-S, N, W, E = 18, 46, 117, 143      # 화면 범위
+S, N, W, E = 18, 48, 110, 150      # 화면 범위
 DAYS = 7
 
 

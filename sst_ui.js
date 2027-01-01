@@ -39,7 +39,7 @@
   function clear(){if(lay&&maps[kk])maps[kk].removeLayer(lay);lay=null;}
   function draw(){
     clear();var m=maps[kk];if(!on||!D||!m)return;
-    ['sst-a:160','sst-b:391'].forEach(function(s){s=s.split(':');if(!m.getPane(s[0])){var p=m.createPane(s[0]);p.style.zIndex=s[1];if(s[0]==='sst-a')p.style.pointerEvents='none';}});
+    ['sst-a:250','sst-b:391'].forEach(function(s){s=s.split(':');if(!m.getPane(s[0])){var p=m.createPane(s[0]);p.style.zIndex=s[1];if(s[0]==='sst-a')p.style.pointerEvents='none';}});
     var g=L.layerGroup(),b=D.box,W=window.SEA_WEEK;
     L.imageOverlay(img(i),[[b[0],b[1]],[b[2],b[3]]],{pane:'sst-a',interactive:false}).addTo(g);
     if(!an){
