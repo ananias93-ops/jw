@@ -934,7 +934,12 @@ body.v-rt #vp-rt,body.v-hx #vp-hx,body.v-jf #vp-jf{display:block;}
 .vpanel .leaflet-popup-tip{background:#262626;}
 .vpanel .leaflet-popup-content{margin:14px 16px;min-width:200px;max-height:280px;overflow:auto;font-size:13px;line-height:1.5;}
 .vpanel .leaflet-container a.leaflet-popup-close-button{color:#9e9e9e;top:6px;right:6px;}
-.vpanel .leaflet-control-attribution{background:none!important;color:#777!important;font-size:10px;}
+.leaflet-container .leaflet-control-attribution{background:none!important;color:#8a8a8a!important;font-size:10px;}
+.att{display:inline;}.att>*{display:inline;}.att summary{cursor:pointer;list-style:none;}.att summary::-webkit-details-marker{display:none;}.att:not([open]) summary~*{display:none;}
+/* 자료 출처: '기상'을 켰을 때만 수온 갱신시간 바로 위에 */
+header .src-note{display:none;order:9;margin-top:auto;padding:10px 10px 0;border-top:1px solid #ffffff1a;font-size:10.5px;line-height:1.35;color:#8a8a8a;}
+body.wx-on header .src-note{display:block;}
+body.wx-on header .meta{margin-top:-10px;padding-top:0;border-top:0;line-height:1.35;}
 .vpanel .leaflet-control-attribution a{color:#888!important;}
 .vpanel .pp b{font-size:14px;display:block;padding-right:14px;}
 .vpanel .pp .r{margin-top:10px;display:flex;justify-content:space-between;gap:16px;}
@@ -1124,7 +1129,7 @@ var each=function(q,f,r){[].forEach.call((r||document).querySelectorAll(q),f)};
 var D=RT_DATA.D,UP=RT_DATA.up;
 var md=function(d){var p=d.split('-');return+p[1]+'월 '+ +p[2]+'일'},ymd=function(d){return d.slice(0,4)+'년 '+md(d)},dot=function(d){var p=d.split('-');return+p[0]+'.'+ +p[1]+'.'+ +p[2]+'.'};
 var map=L.map('rt-map',{zoomControl:false,preferCanvas:true,maxBounds:[[31,121],[41,135]],minZoom:7,maxZoom:16}).setView([34.72,127.9],9);
-map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 적조정보시스템');
+map.attributionControl.setPrefix(false).addAttribution('자료: 국립수산과학원 적조정보시스템');
 map.createPane('farm').style.zIndex=350;map.createPane('cell').style.zIndex=370;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('cell').style.pointerEvents='none';
 mkBase(V.redtide,map);
 var PAD=Math.min(innerWidth,innerHeight)<700?1:.5,fr=L.canvas({pane:'farm',padding:PAD});
@@ -1224,7 +1229,7 @@ var rng=function(b){return b.lo==null?'':b.hi!=null&&b.hi!=b.lo?N2(b.lo)+'~'+N2(
 var md=function(d){var p=d.split('-');return+p[1]+'월 '+ +p[2]+'일'},ymd=function(d){return d.slice(0,4)+'년 '+md(d)},dot=function(d){var p=d.split('-');return+p[0]+'.'+ +p[1]+'.'+ +p[2]+'.'},days=function(a,b){return Math.round((new Date(a)-new Date(b))/864e5)};
 var link=function(b){return'https://www.nifs.go.kr/board/actionBoard0056PopupPrevew.do?BBS_ID='+b.id};
 var map=L.map('hx-map',{zoomControl:false,preferCanvas:true,maxBounds:[[31,121],[41,135]],minZoom:7,maxZoom:16}).setView([34.93,128.2],10);
-map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 산소부족 물덩어리 속보');
+map.attributionControl.setPrefix(false).addAttribution('자료: 국립수산과학원 산소부족 물덩어리 속보');
 map.createPane('dof').style.zIndex=300;map.createPane('farm').style.zIndex=350;map.createPane('city').style.zIndex=360;map.getPane('city').style.pointerEvents='none';map.getPane('dof').style.pointerEvents='none';
 map.createPane('mask').style.zIndex=320;map.getPane('mask').style.pointerEvents='none';
 /* 분포도 가장자리 정리: 분포도가 있는 만의 해안선 바로 안쪽 띠(약 200 m)만 육지색으로 덮음 (흑색지도 + 분포도 켰을 때만) */
@@ -1360,7 +1365,7 @@ var md=function(d){var p=d.split('-');return+p[1]+'.'+ +p[2]+'.'},dot=function(d
 var period=function(w){var p=(w.period||'').replace(/\.$/,'').split('~');if(p.length<2)return md(w.date);var a=p[0].split('.');return+a[1]+'.'+ +a[2]+'.~'+p[1].replace(/^\d{4}\./,'').replace(/^0/,'').replace(/\.0/,'.')};
 var wlab=function(w){return w.date.slice(0,4)+'년 '+(w.no?w.no+'회차':md(w.date)+' 보고')};
 var map=L.map('jf-map',{zoomControl:false,preferCanvas:false,maxBounds:[[30.5,121],[41,135]],minZoom:6,maxZoom:14}).setView([35.6,127.8],7);
-map.attributionControl.setPrefix('Leaflet').addAttribution('자료: 국립수산과학원 해파리 모니터링 주간보고·해파리 특보');
+map.attributionControl.setPrefix(false).addAttribution('자료: 국립수산과학원 해파리 모니터링 주간보고·해파리 특보');
 map.createPane('farm').style.zIndex=350;map.createPane('zone').style.zIndex=380;map.createPane('site').style.zIndex=420;map.createPane('zl').style.zIndex=640;map.getPane('zl').style.pointerEvents='none';
 mkBase(V.jelly,map);
 var fr=L.canvas({pane:'farm',padding:.3}),farms=null;
@@ -1509,6 +1514,7 @@ WRN_HTML = r"""
 .wrn-pop .x{color:#9e9e9e;font-size:11px;line-height:1.45}
 .wrn-pop .hh{margin-top:6px;padding-top:5px;border-top:1px solid #ffffff14;color:#9e9e9e;font-size:10.5px}
 .wrn-pop .hr{font-size:11.5px;line-height:1.5}
+.wrn-pop .hr.top{display:flex;align-items:center;gap:7px;margin:2px 0 6px;}.wrn-pop .hr.top .s{margin:0;}
 .wrn-pop .hr b{font-weight:600;color:#e6e6e6;margin-right:4px}
 .wrn-tip{background:#262626!important;border:1px solid #ffffff1a!important;color:#fff!important;font-size:11px!important;padding:2px 7px!important;box-shadow:none!important}
 .wrn-tip::before{display:none!important}
@@ -1560,11 +1566,16 @@ WRN_HTML = r"""
     out.sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0;});
     return out;
   }
-  // 해역 한 곳의 2026년 단계 변화 (날짜순)
-  function zhist(name){
-    var H=HIST()[mode()]||{}, ds=Object.keys(H).sort(), prev='', out=[];
-    ds.forEach(function(d){ var lv=H[d][name]||''; if(lv!==prev){ out.push('<div class="hr"><b>'+d+'.</b> '+(lv?'<span style="color:'+COLM()[lv]+'">'+lv+'</span>'+(prev?' 변경':' 발표'):'해제')+'</div>'); prev=lv; } });
-    return out.length?'<div class="hh">2026년 이력</div>'+out.join(''):'<div class="hh">2026년 발표 이력 없음</div>';
+  // 해역 한 곳의 단계 변화를 최근 것부터. 지도에 보이는 날짜(q)까지만 보여 맨 위가 지도 색과 같음
+  function zhist(name,q){
+    var H=Object.assign({},HIST()[mode()]||{}), prev='', out=[];
+    (q?q.R:[]).forEach(function(r){ if(!H[r.date]&&!(r.pre+r.adv+r.warn)) H[r.date]={}; }); // 전 해역 해제된 날
+    var ds=Object.keys(H).filter(function(d){return !q||d<=q.r.date;}).sort();
+    ds.forEach(function(d){ var lv=H[d][name]||''; if(lv!==prev){ out.unshift({d:d,lv:lv,t:lv?(prev?'변경':'발표'):'해제'}); prev=lv; } });
+    if(!out.length) return '<div class="hr">발표 이력 없음</div>';
+    return out.map(function(r,i){ var c=r.lv?COLM()[r.lv]:'#5a5a5a';
+      return i?'<div class="hr"><b>'+r.d+'.</b> '+(r.lv?'<span style="color:'+c+'">'+r.lv+'</span> ':'')+r.t+'</div>'
+        :'<div class="hr top"><span class="s" style="background:'+c+';color:'+(r.lv?'#1b1b1b':'#fff')+'">'+(r.lv||'해제')+'</span><b>'+r.d+'.</b>'+(r.lv?' '+r.t:'')+'</div>'; }).join('');
   }
 
   // 지도 한 장(k=0 금일수온, k=1 최근관측수온)마다 따로 켜고 끔
@@ -1584,11 +1595,7 @@ WRN_HTML = r"""
         row(COLM()['경보'],'경보',v['경보'])+row(COLM()['주의보'],'주의보',v['주의보'])+row(COLM()['예비특보'],'예비특보',v['예비특보'])+row('','미발표',v['미발표'])+
         '<div class="nv">'+nav+'</div>';
     }
-    function popup(name){
-      var lv=lvOf(name), c=lv?COLM()[lv]:'#5a5a5a', q=cur();
-      return '<div class="wrn-pop"><div class="h">'+name+'</div><span class="s" style="background:'+c+';color:'+(lv?'#1b1b1b':'#fff')+'">'+(lv||'미발표')+'</span>'+
-        '<div class="x">'+(q?q.r.date+'. 기준':'')+'</div>'+zhist(name)+'</div>';
-    }
+    function popup(name){ return '<div class="wrn-pop"><div class="h">'+name+'</div>'+zhist(name,cur())+'</div>'; }
     function draw(){
       var map=maps[k]; if(!map) return;
       if(!map.getPane('wrnPane')){var p=map.createPane('wrnPane');p.style.zIndex=380;}
@@ -2770,7 +2777,7 @@ body .damage-panel{{padding-top:60px;}}
  body:not(.side-closed) #side-dim{{display:block;position:fixed;inset:0;background:#0008;z-index:1500;}}
  body .map-panel,body .damage-panel{{width:100%;height:100vh;height:100dvh;}}
  body .map-panel .basemap-btn-group{{left:54px;top:7px;}}
- body .map-action-controls{{flex-direction:column;top:56px;right:8px;}}
+ body .map-action-controls{{flex-direction:column;top:10px;right:8px;}}
  body .damage-panel{{padding:56px 10px 10px;}}
  body .damage-box{{min-width:0;padding:12px;}}
 }}
@@ -2847,6 +2854,7 @@ body,body *{{font-family:'KakaoSmall','Malgun Gothic',sans-serif!important;}}
     <a class="dl-btn side-only" href="download/suon.apk" download="suon.apk" title="모바일용·전자칠판용 위젯이 함께 들어 있어요"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>위젯 다운로드</span><span class="tab-sub">안드로이드 전용</span></a>
   </div>
   <div class="hdr-right">
+    <div class="src-note side-only">태풍 : 기상청_태풍정보 조회서비스</div>
     <div class="meta" id="hdr-meta">{TODAY} · {generated_at[:5]} &nbsp;|&nbsp; 수신 <b>{recv_cnt}</b>/{total_cnt}</div>
     <div class="temp-mode-toggle" role="group" aria-label="수온 구분">
       <button type="button" class="temp-mode-btn{' active' if DEFAULT_MODE == 'low' else ''}" data-mode="low" onclick="setTempMode('low')">저수온</button>
@@ -3755,9 +3763,9 @@ const baseTileLayers = [null, null];   // [{{night, white, satellite}}, {{night,
 const basemapMode = ['night', 'night'];
 
 function buildBaseLayers() {{
-  const night = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{attribution:'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ | ', maxZoom:16}});
-  const white = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/white/{{z}}/{{y}}/{{x}}.png`, {{attribution:'&copy; VWorld (국토교통부 국토정보플랫폼)', maxZoom:19, minZoom:6}});
-  const satellite = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/Satellite/{{z}}/{{y}}/{{x}}.jpeg`, {{attribution:'&copy; VWorld (국토교통부 국토정보플랫폼) 위성영상', maxZoom:19, minZoom:6}});
+  const night = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{attribution:'<details class="att"><summary>&copy; Esri</summary> Esri, DeLorme, NAVTEQ</details>', maxZoom:16}});
+  const white = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/white/{{z}}/{{y}}/{{x}}.png`, {{attribution:'<details class="att"><summary>&copy; VWorld</summary> 국토교통부 국토정보플랫폼</details>', maxZoom:19, minZoom:6}});
+  const satellite = L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${{VWORLD_API_KEY}}/Satellite/{{z}}/{{y}}/{{x}}.jpeg`, {{attribution:'<details class="att"><summary>&copy; VWorld</summary> 국토교통부 국토정보플랫폼 위성영상</details>', maxZoom:19, minZoom:6}});
   return {{night, white, satellite}};
 }}
 
@@ -3816,6 +3824,7 @@ function setTempMode(mode) {{
 
 function initMap(idx) {{
   const m = L.map('map'+idx, {{center:[34.9,127.5], zoom:8, zoomControl:false}});
+  m.attributionControl.setPrefix(false);
   const baseLayers = buildBaseLayers();
   baseTileLayers[idx] = baseLayers;
   baseLayers[basemapMode[idx]].addTo(m);
@@ -4104,6 +4113,9 @@ addEventListener('load', () => setTimeout(() => {{
 </script>
 {WRN_HTML}
 <script src="air_temp_ui.js"></script>
+<script src="typhoon_ui.js"></script>
+<script src="press_ui.js"></script>
+<script src="sst_ui.js"></script>
 </body>
 </html>"""
 
