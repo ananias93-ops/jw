@@ -4,7 +4,7 @@
 # 같은 실행에서 해파리 자료(jelly_fetch.py, 인증키는 Secrets 의 NIFS_API_KEY)도 받습니다.
 # 빈산소 실시간 관측소 18곳(hx_buoy.py, 수온정보서비스 화면)도 받습니다.
 # 연안 12개 지점 기온(air_temp.py, 기상청)은 하루 세 번(0시·7시·19시 이후 첫 실행)만 새로 받습니다.
-# 태풍(typhoon.py, 공공데이터포털 KMA_API_KEY), 유럽 기온(air_temp_eu.py), 기압선(press.py), 위성 수온(sst.py)도 받습니다. 새 자료가 나온 때만 올립니다.
+# 태풍(typhoon.py, 공공데이터포털 KMA_API_KEY), 유럽 기온(air_temp_eu.py), 기압선(press.py), 위성 수온(sst.py), 수과원 주간 해황정보(sea_week.py)도 받습니다. 새 자료가 나온 때만 올립니다.
 # 해파리·빈산소·기온·태풍·기압선·위성 단계가 실패해도 수온 대시보드 갱신에는 영향이 없습니다.
 name: 수온 대시보드 매시간 갱신
 
@@ -108,7 +108,7 @@ jobs:
           TZ: Asia/Seoul
         run: |
           pip install -q eccodes contourpy numpy scipy netCDF4 || echo "프로그램 설치 실패"
-          for s in typhoon air_temp_eu press sst; do timeout 300 python $s.py || echo "$s 실패 (다음 시간에 다시 받음)"; done
+          for s in typhoon air_temp_eu press sst sea_week; do timeout 300 python $s.py || echo "$s 실패 (다음 시간에 다시 받음)"; done
 
       - name: 태풍·유럽 기온·기압선·위성 수온 올리기 (내용이 바뀐 때만)
         continue-on-error: true
@@ -116,7 +116,7 @@ jobs:
           TZ: Asia/Seoul
         run: |
           strip() { sed 's/"up":"[^"]*"//' ; }
-          for f in typhoon.js air_temp_eu.js press.js sst.js; do
+          for f in typhoon.js air_temp_eu.js press.js sst.js sea_week.js; do
             [ -f $f ] || continue
             if git cat-file -e HEAD:$f 2>/dev/null && [ "$(git show HEAD:$f | strip | sha1sum)" = "$(strip < $f | sha1sum)" ]; then continue; fi
             git add $f
